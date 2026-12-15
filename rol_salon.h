@@ -490,24 +490,22 @@ static bool salonNtfyMetniOlustur(
   }
   olcumSatiri[sizeof(olcumSatiri) - 1] = '\0';
 
-  char hamGovde[SALON_NTFY_GOVDE_SINIR];
+  char ustMetin[SALON_NTFY_GOVDE_SINIR];
   int yazilan = snprintf(
-    hamGovde,
-    etkinSinir,
-    "Birim: %s\nOlay: %s\n%s\nVana: %s\nHarita: https://maps.google.com/?q=%.6f,%.6f",
+    ustMetin,
+    sizeof(ustMetin),
+    "Birim: %s\nOlay: %s\n%s\nVana: %s",
     guvenliCihaz,
     sebepEtiketi,
     olcumSatiri,
-    vanaMetni,
-    konum.enlem,
-    konum.boylam
+    vanaMetni
   );
   if (yazilan <= 0) {
     hedef[0] = '\0';
     return false;
   }
-  hamGovde[etkinSinir - 1] = '\0';
-  return guvenliNtfyAsciiKopyala(hamGovde, hedef, etkinSinir);
+  ustMetin[sizeof(ustMetin) - 1] = '\0';
+  return ntfyKonumluGovdeOlustur(hedef, etkinSinir, ustMetin, konum, false);
 }
 
 static void salonNtfySirayaAl(const char* cihazAdi, const char* sebep) {
@@ -578,8 +576,14 @@ static void salonNtfyGonder(const char* sebep, const char* baslik, const char* g
   if (WiFi.status() != WL_CONNECTED || metinBosMu(NTFY_KANAL_ADI) || metinBosMu(govde)) {
     return;
   }
-  const char* guvenliSebep  = metinBosMu(sebep) ? "SALON_ALARM" : sebep;
-  const char* guvenliBaslik = metinBosMu(baslik) ? "Salon Acil Durum" : baslik;
+  const char* guvenliSebep = metinBosMu(sebep) ? "SALON_ALARM" : sebep;
+  char temizBaslik[SALON_NTFY_BASLIK_SINIR] = "Salon Acil Durum";
+  if (!metinBosMu(baslik)) {
+    if (!guvenliAsciiTemizle(baslik, temizBaslik, sizeof(temizBaslik))) {
+      metinGuvenliKopyala(temizBaslik, sizeof(temizBaslik), "Salon Acil Durum");
+    }
+  }
+  const char* guvenliBaslik = temizBaslik;
   bool ayniSebepMi = (strcmp(sonNtfySebep, guvenliSebep) == 0);
   if (ilkNtfyGonderildiMi && ayniSebepMi && (simdi - sonNtfyZamaniMs < SALON_NTFY_ARALIGI_MS)) {
     guvenliSeriFormatliYazdir(
@@ -1167,8 +1171,8 @@ static bool depremOnRaporuYayinla(unsigned long sureMs, unsigned long simdi, boo
     return true;
   }
 
-  // Wi-Fi kopuksa bekleyen deprem on raporu ntfy kuyruguna hemen snapshot ile alinir
-  if (ntfyGonder && WiFi.status() != WL_CONNECTED) {
+  // MQTT veya Wi-Fi kopuksa bekleyen deprem on raporu ntfy kuyruguna hemen konum snapshot'i ile alinir
+  if (ntfyGonder) {
     bekleyenRaporNtfyGonder = false;
     salonNtfySirayaAl("Salon", "DEPREM_ON_RAPORU");
   }

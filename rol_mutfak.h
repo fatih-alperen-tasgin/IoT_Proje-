@@ -611,24 +611,22 @@ static bool mutfakNtfyMetniOlustur(
   const char* aksiyonMetni = vanaKapaliMi ? "Gaz Vanasi Kapatildi" : "Gaz Vanasi Acik";
   float gosterimC = (isnan(sonSicaklikC) || isinf(sonSicaklikC)) ? 0.0f : sonSicaklikC;
 
-  char hamMetin[MUTFAK_NTFY_GOVDE_SINIR];
+  char ustMetin[MUTFAK_NTFY_GOVDE_SINIR];
   int yazilan = snprintf(
-    hamMetin,
-    etkinSinir,
-    "Birim: %s\nAlarm: %s\nAksiyon: %s\nSicaklik: %.1fC\nHarita: https://maps.google.com/?q=%.6f,%.6f",
+    ustMetin,
+    sizeof(ustMetin),
+    "Birim: %s\nAlarm: %s\nAksiyon: %s\nSicaklik: %.1fC",
     guvenliCihaz,
     sebepEtiketi,
     aksiyonMetni,
-    static_cast<double>(gosterimC),
-    konum.enlem,
-    konum.boylam
+    static_cast<double>(gosterimC)
   );
   if (yazilan <= 0) {
     hedef[0] = '\0';
     return false;
   }
-  hamMetin[etkinSinir - 1] = '\0';
-  return guvenliNtfyAsciiKopyala(hamMetin, hedef, etkinSinir);
+  ustMetin[sizeof(ustMetin) - 1] = '\0';
+  return ntfyKonumluGovdeOlustur(hedef, etkinSinir, ustMetin, konum, false);
 }
 
 static void mutfakNtfySirayaAl(const char* cihazAdi, const char* sebep) {
@@ -695,8 +693,14 @@ static void mutfakNtfyGonder(const char* sebep, const char* baslik, const char* 
   if (WiFi.status() != WL_CONNECTED || metinBosMu(NTFY_KANAL_ADI) || metinBosMu(govde)) {
     return;
   }
-  const char* guvenliSebep  = metinBosMu(sebep) ? "MUTFAK_ALARM" : sebep;
-  const char* guvenliBaslik = metinBosMu(baslik) ? "Mutfak Acil Durum" : baslik;
+  const char* guvenliSebep = metinBosMu(sebep) ? "MUTFAK_ALARM" : sebep;
+  char temizBaslik[MUTFAK_NTFY_BASLIK_SINIR] = "Mutfak Acil Durum";
+  if (!metinBosMu(baslik)) {
+    if (!guvenliAsciiTemizle(baslik, temizBaslik, sizeof(temizBaslik))) {
+      metinGuvenliKopyala(temizBaslik, sizeof(temizBaslik), "Mutfak Acil Durum");
+    }
+  }
+  const char* guvenliBaslik = temizBaslik;
   bool ayniSebepMi = (strcmp(sonNtfySebep, guvenliSebep) == 0);
   if (ilkNtfyGonderildiMi && ayniSebepMi && (simdi - sonNtfyZamaniMs < MUTFAK_NTFY_ARALIGI_MS)) {
     guvenliSeriFormatliYazdir(

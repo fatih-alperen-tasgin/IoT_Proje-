@@ -149,6 +149,108 @@ bool guvenliNtfyAsciiKopyala(const char* kaynak, char* hedef, size_t hedefBoyut)
   return (yaz > 0);
 }
 
+static const size_t ORTAK_NTFY_GOVDE_SINIR = 300;
+
+bool ntfyKoordinatGecerliMi(double enlem, double boylam) {
+  if (isnan(enlem) || isinf(enlem) || isnan(boylam) || isinf(boylam)) {
+    return false;
+  }
+  return (enlem >= -90.0 && enlem <= 90.0 && boylam >= -180.0 && boylam <= 180.0);
+}
+
+void ntfyGuvenliKoordinatAl(const KonumPaketi& konum, double& enlem, double& boylam) {
+  if (ntfyKoordinatGecerliMi(konum.enlem, konum.boylam)) {
+    enlem  = konum.enlem;
+    boylam = konum.boylam;
+  } else {
+    enlem  = KONUM_YEDEK_ENLEM;
+    boylam = KONUM_YEDEK_BOYLAM;
+  }
+}
+
+// Konum/harita satirinin 300 baytlik ntfy sinirinda kesilmesini onler; gerekirse ust metni kisaltir.
+bool ntfyKonumluGovdeOlustur(
+    char* hedef,
+    size_t hedefBoyut,
+    const char* ustMetin,
+    const KonumPaketi& konum,
+    bool konumSatiriEkle) {
+  if (hedef == nullptr || hedefBoyut < 2) {
+    return false;
+  }
+  const size_t etkinSinir = (hedefBoyut > ORTAK_NTFY_GOVDE_SINIR) ? ORTAK_NTFY_GOVDE_SINIR : hedefBoyut;
+  const size_t maksKarakter = etkinSinir - 1;
+
+  double enlem = KONUM_YEDEK_ENLEM;
+  double boylam = KONUM_YEDEK_BOYLAM;
+  ntfyGuvenliKoordinatAl(konum, enlem, boylam);
+
+  char hamKonum[112];
+  char temizKonum[112];
+  bool uzunKonumKullan = konumSatiriEkle;
+  if (uzunKonumKullan) {
+    int yaz = snprintf(
+      hamKonum,
+      sizeof(hamKonum),
+      "Konum: %.6f, %.6f\nHarita: https://maps.google.com/?q=%.6f,%.6f",
+      enlem,
+      boylam,
+      enlem,
+      boylam
+    );
+    if (yaz <= 0 || static_cast<size_t>(yaz) >= maksKarakter) {
+      uzunKonumKullan = false;
+    }
+  }
+  if (!uzunKonumKullan) {
+    int yaz = snprintf(
+      hamKonum,
+      sizeof(hamKonum),
+      "Harita: https://maps.google.com/?q=%.6f,%.6f",
+      enlem,
+      boylam
+    );
+    if (yaz <= 0) {
+      hedef[0] = '\0';
+      return false;
+    }
+  }
+  hamKonum[sizeof(hamKonum) - 1] = '\0';
+  if (!guvenliNtfyAsciiKopyala(hamKonum, temizKonum, sizeof(temizKonum))) {
+    hedef[0] = '\0';
+    return false;
+  }
+
+  size_t konumUzunluk = strlen(temizKonum);
+  if (konumUzunluk >= maksKarakter) {
+    return guvenliNtfyAsciiKopyala(temizKonum, hedef, etkinSinir);
+  }
+
+  // Ust metin icin kalan butce: toplam sinir - konum blogu - ayirici '\n'
+  size_t ustButce = (maksKarakter > (konumUzunluk + 1)) ? (maksKarakter - konumUzunluk - 1) : 0;
+  char temizUst[ORTAK_NTFY_GOVDE_SINIR] = "";
+  if (!metinBosMu(ustMetin) && ustButce > 0) {
+    guvenliNtfyAsciiKopyala(ustMetin, temizUst, ustButce + 1);
+    size_t ustUzunluk = strlen(temizUst);
+    while (ustUzunluk > 0 && (temizUst[ustUzunluk - 1] == '\n' || temizUst[ustUzunluk - 1] == ' ')) {
+      temizUst[--ustUzunluk] = '\0';
+    }
+  }
+
+  int toplamYazilan = 0;
+  if (temizUst[0] != '\0') {
+    toplamYazilan = snprintf(hedef, etkinSinir, "%s\n%s", temizUst, temizKonum);
+  } else {
+    toplamYazilan = snprintf(hedef, etkinSinir, "%s", temizKonum);
+  }
+  if (toplamYazilan <= 0) {
+    hedef[0] = '\0';
+    return false;
+  }
+  hedef[etkinSinir - 1] = '\0';
+  return (hedef[0] != '\0');
+}
+
 void komutMetniNormalizeEt(const char* ham, char* hedef, size_t hedefBoyut) {
   if (hedef == nullptr || hedefBoyut == 0) {
     return;

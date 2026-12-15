@@ -191,24 +191,20 @@ static bool masterNtfyMetniOlustur(
   const char* guvenliSebep = metinBosMu(sebep) ? "ACIL_DURUM" : sebep;
   const char* sebepEtiketi = masterNtfySebepEtiketi(guvenliSebep);
 
-  char hamMetin[MASTER_NTFY_GOVDE_SINIR];
+  char ustMetin[MASTER_NTFY_GOVDE_SINIR];
   int yazilan = snprintf(
-    hamMetin,
-    etkinSinir,
-    "Birim: %s\nAlarm: %s\nKonum: %.6f, %.6f\nHarita: https://maps.google.com/?q=%.6f,%.6f",
+    ustMetin,
+    sizeof(ustMetin),
+    "Birim: %s\nAlarm: %s",
     guvenliCihaz,
-    sebepEtiketi,
-    konum.enlem,
-    konum.boylam,
-    konum.enlem,
-    konum.boylam
+    sebepEtiketi
   );
   if (yazilan <= 0) {
     hedef[0] = '\0';
     return false;
   }
-  hamMetin[etkinSinir - 1] = '\0';
-  return guvenliNtfyAsciiKopyala(hamMetin, hedef, etkinSinir);
+  ustMetin[sizeof(ustMetin) - 1] = '\0';
+  return ntfyKonumluGovdeOlustur(hedef, etkinSinir, ustMetin, konum, true);
 }
 
 static void ntfyBildirimSirayaAl(const char* cihazAdi, const char* sebep) {
@@ -277,8 +273,14 @@ static void ntfyBildirimGonder(const char* sebep, const char* baslik, const char
   }
 
   unsigned long simdi = millis();
-  const char* guvenliSebep  = metinBosMu(sebep) ? "ACIL_DURUM" : sebep;
-  const char* guvenliBaslik = metinBosMu(baslik) ? "Acil Durum Uyarisi" : baslik;
+  const char* guvenliSebep = metinBosMu(sebep) ? "ACIL_DURUM" : sebep;
+  char temizBaslik[MASTER_NTFY_BASLIK_SINIR] = "Acil Durum Uyarisi";
+  if (!metinBosMu(baslik)) {
+    if (!guvenliAsciiTemizle(baslik, temizBaslik, sizeof(temizBaslik))) {
+      metinGuvenliKopyala(temizBaslik, sizeof(temizBaslik), "Acil Durum Uyarisi");
+    }
+  }
+  const char* guvenliBaslik = temizBaslik;
   bool ayniSebepMi = (strcmp(sonNtfySebep, guvenliSebep) == 0);
   if (ilkBildirimGonderildiMi && ayniSebepMi && (simdi - sonBildirimZamani < BILDIRIM_ARALIGI_MS)) {
     guvenliSeriFormatliYazdir("[NTFY] Master | Sebep=%s | Durum=ATLANDI (SPAM_ONLEME)", guvenliSebep);
@@ -451,8 +453,9 @@ void rolMqttMesajIsle(const char* konu, JsonDocument& belge) {
     alarmSusturulduMu = false;
     metinGuvenliKopyala(sonOlayBilgisi, sizeof(sonOlayBilgisi), sebep);
     alarmSeriYazdir(cihaz, sonOlayBilgisi, konumYoneticisi.mevcutKonumuGetir());
+    // Yerel UDP yedeginden gelen uzak alarmlar da konum snapshot'i ile ntfy kuyruguna alinir
+    ntfyBildirimSirayaAl(cihaz, sebep);
     if (mqttIstemci.connected()) {
-      ntfyBildirimSirayaAl(cihaz, sebep);
       rolTelemetriGonder();
     }
     return;
