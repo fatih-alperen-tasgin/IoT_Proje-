@@ -384,12 +384,18 @@
           <div class="lg:col-span-6 grid grid-cols-1 gap-4">
             <!-- Telefon ntfy Bildirim Onizlemesi -->
             <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-              <div class="flex items-center justify-between gap-2 mb-2.5">
+              <div class="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
                 <h2 class="text-sm font-semibold text-white flex items-center gap-2">
                   <i data-lucide="smartphone" class="w-4 h-4 text-sky-400" aria-hidden="true"></i>
                   Telefon Ekranı — ntfy Anlık Bildirim Önizlemesi
                 </h2>
-                <span class="text-[11px] font-mono text-slate-400">ASCII ≤ 300B • Haritalı</span>
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] font-mono text-slate-400">ASCII ≤ 300B • Haritalı</span>
+                  <button id="ntfyTestGonderBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 transition">
+                    <i data-lucide="send" class="w-3 h-3" aria-hidden="true"></i>
+                    ntfy Testi Gönder
+                  </button>
+                </div>
               </div>
               <div id="ntfyKart" aria-live="polite" class="rounded-xl bg-slate-950 border border-slate-800 p-3.5 text-xs text-slate-400">
                 Henüz acil durum bildirimi gelmedi. Herhangi bir alarm veya test tetiklendiğinde 300 bayt ASCII konum bağlantılı ntfy bildirimi burada önizlenir.
@@ -695,6 +701,11 @@
           <label for="brokerSifreGiris" class="block text-xs font-medium text-slate-300 mb-1">Şifre</label>
           <input id="brokerSifreGiris" type="password" autocomplete="current-password" placeholder="••••••••" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500" />
         </div>
+        <div>
+          <label for="ntfyKanalGiris" class="block text-xs font-medium text-slate-300 mb-1">ntfy Kanal Adı (Opsiyonel — Tarayıcı Testi)</label>
+          <p id="ntfyKanalIpucu" class="text-[11px] text-slate-400 mb-1">Yalnızca kanal adını girin (https://ntfy.sh/ ön eki otomatik temizlenir). Kartlar çevrimdışıyken tarayıcıdan test bildirimi gönderir.</p>
+          <input id="ntfyKanalGiris" type="text" autocomplete="off" aria-describedby="ntfyKanalIpucu" placeholder="acildurum_ornek_kanal" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500" />
+        </div>
       </div>
       <div class="flex items-center justify-end gap-2 pt-2">
         <button id="simulasyonaDonBtn" type="button" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition">Simülasyon Modu</button>
@@ -764,6 +775,7 @@
     const durum = {
       canliModMu: false,
       mqttIstemci: null,
+      ntfyKanal: '',
       simulasyonZamanlayici: null,
       sismografZamanlayici: null,
       depremSenaryoZamanlayici: null,
@@ -953,6 +965,141 @@
       if (!kart) return;
       kart.className = 'rounded-xl bg-slate-950 border border-slate-800 p-3.5 text-xs text-slate-400';
       kart.textContent = bilgiMetni || 'Henüz acil durum bildirimi gelmedi. Herhangi bir alarm veya test tetiklendiğinde 300 bayt ASCII konum bağlantılı ntfy bildirimi burada önizlenir.';
+    }
+
+    // --- TARAYICI UZERINDEN DOGRUDAN NTFY TESTI (OPSİYONEL KANAL) ---
+    function ntfyKanalTemizle(hamKanal) {
+      let temiz = String(hamKanal ?? '').trim();
+      if (!temiz) return '';
+      temiz = temiz.replace(/^https?:\/\/ntfy\.sh\/+/i, '');
+      temiz = temiz.replace(/^\/+|\/+$/g, '').trim();
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(temiz)) {
+        return '';
+      }
+      return temiz;
+    }
+
+    function ntfyAsciiTemizle(metin, maksUzunluk) {
+      const sinir = Number.isInteger(maksUzunluk) && maksUzunluk > 0 ? maksUzunluk : 299;
+      const kaynak = String(metin ?? '');
+      let sonuc = '';
+      for (let i = 0; i < kaynak.length && sonuc.length < sinir; i++) {
+        const kod = kaynak.charCodeAt(i);
+        if ((kod >= 0x20 && kod <= 0x7E) || kod === 0x0A) {
+          sonuc += kaynak[i];
+        }
+      }
+      return sonuc;
+    }
+
+    function ntfyTestGovdesiOlustur(hedefDurum) {
+      const kaynakDurum = hedefDurum || durum;
+      const koordGecerli = gecerliKoordinatMi(kaynakDurum.enlem, kaynakDurum.boylam);
+      const enlem = (koordGecerli ? kaynakDurum.enlem : YEDEK_KONUM_ENLEM).toFixed(6);
+      const boylam = (koordGecerli ? kaynakDurum.boylam : YEDEK_KONUM_BOYLAM).toFixed(6);
+      const haritaSatiri = 'Harita: https://maps.google.com/?q=' + enlem + ',' + boylam;
+      const vanaMetni = kaynakDurum.vanaKapali ? 'KAPALI' : 'ACIK';
+      const sicaklikMetni = guvenliSayiAl(kaynakDurum.sicaklikC, 25.0).toFixed(1);
+      const suMetni = Math.round(guvenliSayiAl(kaynakDurum.suSeviyesi, 0));
+
+      const ustMetin = ntfyAsciiTemizle(
+        'Birim: Web Panel\nOlay: Tarayici ntfy Testi\nDurum: Vana=' + vanaMetni + ' | Sicaklik=' + sicaklikMetni + 'C | Su=' + suMetni,
+        299 - haritaSatiri.length - 1
+      ).replace(/[\n ]+$/, '');
+
+      if (!ustMetin) {
+        return ntfyAsciiTemizle(haritaSatiri, 299);
+      }
+      return ntfyAsciiTemizle(ustMetin + '\n' + haritaSatiri, 299);
+    }
+
+    function ntfyKanalKaydet(hamKanal) {
+      const hamMetin = String(hamKanal ?? '').trim();
+      const girisEl = document.getElementById('ntfyKanalGiris');
+      if (!hamMetin) {
+        durum.ntfyKanal = '';
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem('iot_ntfy_kanal');
+          }
+        } catch (e) {}
+        if (girisEl) girisEl.value = '';
+        return true;
+      }
+      const temiz = ntfyKanalTemizle(hamMetin);
+      if (!temiz) {
+        return false;
+      }
+      durum.ntfyKanal = temiz;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('iot_ntfy_kanal', temiz);
+        }
+      } catch (e) {}
+      if (girisEl) girisEl.value = temiz;
+      return true;
+    }
+
+    async function tarayiciNtfyTestGonder(kanalOverride) {
+      const girisEl = document.getElementById('ntfyKanalGiris');
+      const ham = kanalOverride !== undefined
+        ? kanalOverride
+        : ((girisEl && girisEl.value) || durum.ntfyKanal);
+      const temizKanal = ntfyKanalTemizle(ham);
+
+      if (!temizKanal) {
+        bildirimGoster('Geçerli bir ntfy kanal adı girin (Ayarlar -> ntfy Kanal Adı).', 'hata');
+        modalAc(document.getElementById('ayarModali'));
+        if (girisEl && typeof girisEl.focus === 'function') {
+          girisEl.focus();
+        }
+        return { ok: false, sebep: 'KANAL_GECERSIZ' };
+      }
+
+      ntfyKanalKaydet(temizKanal);
+
+      if (typeof fetch !== 'function') {
+        bildirimGoster('Tarayıcı fetch desteği bulunamadı; doğrudan ntfy gönderilemedi.', 'hata');
+        return { ok: false, sebep: 'FETCH_YOK' };
+      }
+
+      const testBtn = document.getElementById('ntfyTestGonderBtn');
+      const govde = ntfyTestGovdesiOlustur(durum);
+      const hedefUrl = 'https://ntfy.sh/' + encodeURIComponent(temizKanal);
+      if (testBtn) testBtn.disabled = true;
+
+      try {
+        const yanit = await fetch(hedefUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Title': 'Web Panel: ntfy Testi',
+            'Priority': 'default',
+            'Tags': 'white_check_mark'
+          },
+          body: govde
+        });
+
+        if (yanit && yanit.ok) {
+          ntfyOnizlemeGoster('Web Panel', 'Tarayıcı ntfy Testi', 'Doğrudan gönderildi (HTTP ' + yanit.status + ')', false);
+          mqttLogEkle('ntfy.sh/' + temizKanal, 'HTTP ' + yanit.status + ' OK', 'bilgi');
+          kayitEkle('Web Panel', 'Tarayıcı ntfy Testi', 'Kanal: ' + temizKanal, 'BILGI', 'ntfy Gönderildi (HTTP ' + yanit.status + ')');
+          bildirimGoster('ntfy test bildirimi gönderildi (HTTP ' + yanit.status + ').', 'basari');
+          return { ok: true, status: yanit.status };
+        }
+
+        const durumKodu = yanit ? yanit.status : 0;
+        mqttLogEkle('ntfy.sh/' + temizKanal, 'HTTP ' + durumKodu + ' HATA', 'lwt');
+        bildirimGoster('ntfy testi gönderilemedi (HTTP ' + durumKodu + ').', 'hata');
+        return { ok: false, status: durumKodu };
+      } catch (hata) {
+        const mesaj = (hata && hata.message) ? hata.message : 'Ağ hatası';
+        mqttLogEkle('ntfy.sh/' + temizKanal, 'HATA: ' + mesaj, 'lwt');
+        bildirimGoster('ntfy testi gönderilemedi: ' + mesaj, 'hata');
+        return { ok: false, hata: mesaj };
+      } finally {
+        if (testBtn) testBtn.disabled = false;
+      }
     }
 
     // --- DEPREM ON RAPORU KPI KUTUSU ---
@@ -2787,9 +2934,13 @@
         const kayitliHost = localStorage.getItem('iot_mqtt_host') || '';
         const kayitliPort = localStorage.getItem('iot_mqtt_port') || '8084';
         const kayitliUser = localStorage.getItem('iot_mqtt_user') || '';
+        const kayitliNtfyKanal = ntfyKanalTemizle(localStorage.getItem('iot_ntfy_kanal') || '');
         document.getElementById('brokerAdresGiris').value = kayitliHost;
         document.getElementById('brokerPortGiris').value = kayitliPort;
         document.getElementById('brokerKullaniciGiris').value = kayitliUser;
+        durum.ntfyKanal = kayitliNtfyKanal;
+        const ntfyGirisEl = document.getElementById('ntfyKanalGiris');
+        if (ntfyGirisEl) ntfyGirisEl.value = kayitliNtfyKanal;
       } catch (e) {}
 
       // Uzaktan MQTT komutlari
@@ -2923,18 +3074,37 @@
           if (olay.target === ayarModali) modalKapat(ayarModali);
         });
       }
+      const ntfyGirisEl = document.getElementById('ntfyKanalGiris');
+      if (ntfyGirisEl) {
+        ntfyGirisEl.addEventListener('change', () => {
+          if (!ntfyKanalKaydet(ntfyGirisEl.value)) {
+            bildirimGoster('Geçersiz ntfy kanal adı (yalnızca harf, rakam, ., _, - ve en fazla 64 karakter).', 'hata');
+          }
+        });
+      }
       document.getElementById('simulasyonaDonBtn').addEventListener('click', () => {
+        if (ntfyGirisEl && !ntfyKanalKaydet(ntfyGirisEl.value)) {
+          bildirimGoster('Geçersiz ntfy kanal adı; yalnızca harf, rakam, ., _, - kullanın.', 'hata');
+          return;
+        }
         modalKapat(ayarModali);
         simulasyonBaslat();
         bildirimGoster('Simülasyon moduna geçildi.', 'bilgi');
       });
       document.getElementById('mqttBaglanBtn').addEventListener('click', () => {
+        if (ntfyGirisEl && !ntfyKanalKaydet(ntfyGirisEl.value)) {
+          bildirimGoster('Geçersiz ntfy kanal adı; yalnızca harf, rakam, ., _, - kullanın.', 'hata');
+          return;
+        }
         canliMqttBaglan(
           document.getElementById('brokerAdresGiris').value,
           document.getElementById('brokerPortGiris').value,
           document.getElementById('brokerKullaniciGiris').value,
           document.getElementById('brokerSifreGiris').value
         );
+      });
+      document.getElementById('ntfyTestGonderBtn').addEventListener('click', () => {
+        tarayiciNtfyTestGonder();
       });
 
       // Kayit tablosu ve MQTT log butonlari
