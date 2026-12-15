@@ -1,0 +1,28 @@
+# Hassas kimlik ve ag bilgileri
+gizli_ayarlar.h
+
+# Derleme ve firmware ciktilari
+*.bin
+*.elf
+*.hex
+*.o
+*.obj
+*.d
+build/
+.pio/
+
+# Gecici ve yerel test dosyalari
+*.exe
+*.out
+*.tmp
+*.log
+*.bak
+test_*
+*_test.cpp
+*_test.js
+
+# Editor ve isletim sistemi dosyalari
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,11 @@
+# Mimari ve Veri Haritasi (MIMARI.md)
+
+- `IoT_Proje.ino`: Tek ESP8266 ana taslagi (`AKTIF_ROL` ile `ROL_MASTER`/`ROL_MUTFAK`/`ROL_SALON` secer); ortak Wi-Fi (`15 sn` yeniden deneme), EMQX TLS MQTT (`8883`), yerel UDP (`4210`), duz metin/JSON komut normalizasyonu ve `0x20-0x7E` ASCII suzgecli `guvenliSeriYazdir()` / `olayAyiriciYazdir()` yardimcilarini yonetir.
+- `konum_yedek.h`: `KonumYoneticisi`, `KonumPaketi`, `KonumKaynak` ve `GpsAsama` modellerini barindirir; `GPS_UYDU -> TANIMLI_KONUM (40.74224774342719, 30.32573381041425)` iki katmanli onceligi ve checksum dogrulamali NMEA cozucuyu uygular.
+- `rol_master.h`: Antre gecidi; `D5` panik, `D6` LED, `D7` pasif buzzer (`tone`/`noTone`), sade ASCII `ntfy` (`Click`/`Actions` yok, harita URL'si govdede) ve uzaktan komut isleyicisi (`ALARM_SUSTUR`, `ALARM_SIFIRLA`/`ALARM_IPTAL`, `PANIK_PASIF`/`PANIK_AKTIF`, `SISTEM_TESTI`, `KONUM_SIFIRLA`).
+- `rol_mutfak.h`: Mutfak birimi (FT232/CH340C); `A0` LM35 (`3.2V`, 8 ornek, `60C/55C`, `2 sn` debounce, `30 sn` tekrar), `D1` IR Alev (`400 ms` suzgec), `D2` panik (otomatik vana kapatir), `D5` MQ-2 DO (`400 ms` suzgec), `D6` SG90 vana (`500-2400 us`, `150 ms` erteli log/telemetri, `450 ms` `detach`), `D7` uyari/dogrulama LED, sade sirali TLS `ntfy` ve `acildurum/komut` + `acildurum/komut/mutfak` aboneligi.
+- `rol_salon.h`: Salon birimi; bloklamayan `millis()` MPU-6050 kalibrasyon/deprem algilama, su seviye, panik butonu, otonom `VANA_KAPAT` ve `KALIBRASYON_SIFIRLA`.
+- `gizli_ayarlar.h`: Ortak Wi-Fi, EMQX ve `ntfy` kanal sabitleri (paylasim disi tutulmalidir).
+- `akilli_acil_durum_mudahale_ve_iot_kontrol_paneli.html`: Canli/simulasyon EMQX WSS (`8084`) yerel kontrol paneli; `GAZ_TESTI`/`YANGIN_TESTI` canli komutlari ve 6 sutunlu okunabilir Turkce kayit tablosu + CSV disari aktarimi.
+- `apps_script_panel/` (`Kod.gs`, `Panel.html`, `appsscript.json`): Google Apps Script Web Uygulamasi paketi (henuz onceki konum/tablo duzenindedir).
+- **Temel MQTT Konulari:** `acildurum/durum/{master|mutfak|salon}` (LWT), `acildurum/telemetri/{master|mutfak|salon}` (`enlem`, `boylam`, `konumKaynak`, `sicaklikC`, `sicaklikHamAdc`, `gazAlgilandi`, `vanaKapali`, `alarmAktif`, `alarmSusturuldu`, `panikAktif`, `sonKomut`), `acildurum/alarm`, `acildurum/komut`, `acildurum/komut/mutfak`, `acildurum/rapor/deprem`.

@@ -1,0 +1,1680 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Akıllı Acil Durum Müdahale ve IoT Kontrol Paneli</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    .alarm-nabiz { animation: nabiz 1.4s ease-in-out infinite; }
+    @keyframes nabiz {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
+      50% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .alarm-nabiz { animation: none; }
+    }
+    :where(button, input, [tabindex="0"]):focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 2px;
+    }
+    dialog#ayarModali::backdrop {
+      background: rgba(2, 6, 23, 0.8);
+      backdrop-filter: blur(4px);
+    }
+    #haritaAlani { z-index: 1; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+
+  <!-- Ust Baslik Cubugu -->
+  <header class="bg-slate-900/90 border-b border-slate-800 sticky top-0 z-30 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-rose-600/20 border border-rose-500/40 flex items-center justify-center text-rose-400">
+          <i data-lucide="shield-alert" class="w-5 h-5" aria-hidden="true"></i>
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">Akıllı Acil Durum IoT Kontrol Merkezi</h1>
+          <p class="text-xs text-slate-400">MQTT (EMQX Cloud Serverless) • Çift Yönlü Uzaktan Müdahale ve Konum Takibi</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        <span id="baglantiRozeti" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
+          <span id="baglantiNokta" class="w-2 h-2 rounded-full bg-amber-400" aria-hidden="true"></span>
+          <span id="baglantiMetni">Simülasyon Modu</span>
+        </span>
+        <button id="ayarAcBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+          <i data-lucide="wifi" class="w-4 h-4" aria-hidden="true"></i>
+          EMQX MQTT Ayarları
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Bildirim Seridi (Toast) -->
+  <div id="bildirimKutusu" role="status" aria-live="polite" class="fixed bottom-4 right-4 z-50 hidden max-w-sm px-4 py-3 rounded-xl border text-sm font-medium shadow-xl transition"></div>
+
+  <!-- Ana Icerik -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- Aktif Alarm Uyari Bandi -->
+    <section id="alarmBandi" role="alert" class="hidden rounded-2xl bg-rose-950/80 border border-rose-500/60 p-4 alarm-nabiz">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-full bg-rose-500/20 flex items-center justify-center text-rose-400 shrink-0">
+            <i data-lucide="siren" class="w-6 h-6" aria-hidden="true"></i>
+          </div>
+          <div>
+            <p class="text-xs uppercase tracking-wider font-semibold text-rose-300">Kritik Acil Durum Algılandı</p>
+            <p id="alarmDetayMetni" class="text-base font-bold text-white">Mutfak — GAZ KAÇAĞI</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="hizliSusturBtn" type="button" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition">Alarmı Sustur</button>
+          <button id="hizliSifirlaBtn" type="button" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 transition">Normale Dön</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cihaz Durum Kartlari (LWT Destekli) -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-medium text-slate-400">Master Ünite (Antre)</span>
+          <span id="durumMaster" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Çevrimiçi</span>
+        </div>
+        <p id="gpsOzetMetin" class="text-sm font-semibold text-white">40.742248, 30.325734</p>
+        <p id="masterAltMetin" class="text-xs text-slate-400 mt-1">TANIMLI_KONUM • Buzzer Hazır • Panik Aktif</p>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-medium text-slate-400">Mutfak Ünitesi (LM35, MQ-2 &amp; Alev)</span>
+          <span id="durumMutfak" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Çevrimiçi</span>
+        </div>
+        <p class="text-2xl font-bold text-white"><span id="sicaklikDegerMetin">25.0</span> <span class="text-xs font-normal text-slate-400">°C (Eşik: 60 °C)</span></p>
+        <p id="gazDurumMetin" class="text-xs text-emerald-400 mt-1">Gaz (MQ-2 DO): Normal</p>
+        <p id="alevDurumMetin" class="text-xs text-emerald-400 mt-0.5">Alev (IR DO): Güvenli</p>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-medium text-slate-400">Salon Ünitesi (Su &amp; MPU-6050)</span>
+          <span id="durumSalon" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Çevrimiçi</span>
+        </div>
+        <p class="text-2xl font-bold text-white"><span id="suDegerMetin">42</span> <span class="text-xs font-normal text-slate-400">/ 1023 (Eşik: 200)</span></p>
+        <p id="suDurumMetin" class="text-xs text-emerald-400 mt-1">Su Sensörü: Normal</p>
+        <p id="depremDurumMetin" class="text-xs text-emerald-400 mt-0.5">MPU-6050: Hazır • 0.000 g (Normal)</p>
+        <p id="sonDepremRaporMetin" class="hidden text-[11px] text-slate-400 mt-1"></p>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-medium text-slate-400">Gaz / Elektrik Vanası (Aktüatör)</span>
+          <span id="vanaRozet" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30">Açık (0°)</span>
+        </div>
+        <p id="vanaDurumMetin" class="text-sm font-semibold text-white">Normal Akış Aktif</p>
+        <p class="text-xs text-slate-400 mt-1">Otonom (Mutfak / Kritik Deprem) + Uzaktan</p>
+      </div>
+    </section>
+
+    <!-- Uzaktan Kontrol (Cift Yonlu IoT) + Test Senaryolari -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 class="text-sm font-semibold text-white flex items-center gap-2">
+            <i data-lucide="sliders" class="w-4 h-4 text-sky-400" aria-hidden="true"></i>
+            İnternet Üzerinden Uzaktan Müdahale (MQTT Komutları)
+          </h2>
+          <div class="flex items-center gap-2">
+            <span id="panikDurumRozet" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Panik Butonu: Aktif</span>
+            <span class="text-[11px] font-mono text-slate-400">Topic: acildurum/komut</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <button id="vanaKapatBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-rose-600/15 hover:bg-rose-600/25 border border-rose-500/40 text-rose-300 text-xs font-semibold transition">
+            <i data-lucide="lock" class="w-5 h-5" aria-hidden="true"></i>
+            Vanayı Kapat
+          </button>
+          <button id="vanaAcBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition">
+            <i data-lucide="unlock" class="w-5 h-5" aria-hidden="true"></i>
+            Vanayı Aç
+          </button>
+          <button id="alarmSusturBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-semibold transition">
+            <i data-lucide="volume-x" class="w-5 h-5" aria-hidden="true"></i>
+            Alarmı Sustur
+          </button>
+          <button id="panikDurumBtn" type="button" aria-pressed="false" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-fuchsia-600/15 hover:bg-fuchsia-600/25 border border-fuchsia-500/40 text-fuchsia-300 text-xs font-semibold transition">
+            <i data-lucide="shield-off" class="w-5 h-5" aria-hidden="true"></i>
+            <span id="panikDurumBtnMetin">Paniği Pasif Yap</span>
+          </button>
+          <button id="alarmSifirlaBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-semibold transition">
+            <i data-lucide="rotate-ccw" class="w-5 h-5" aria-hidden="true"></i>
+            Alarmı Sıfırla
+          </button>
+          <button id="sistemTestiBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-semibold transition">
+            <i data-lucide="activity" class="w-5 h-5" aria-hidden="true"></i>
+            Sistem Testi
+          </button>
+          <button id="kalibrasyonSifirlaBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-300 text-xs font-semibold transition">
+            <i data-lucide="compass" class="w-5 h-5" aria-hidden="true"></i>
+            MPU Kalibre Et
+          </button>
+          <button id="durumSorgulaBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-300 text-xs font-semibold transition">
+            <i data-lucide="refresh-cw" class="w-5 h-5" aria-hidden="true"></i>
+            Durum Sorgula
+          </button>
+        </div>
+      </div>
+
+      <!-- Sunum / Demo Test Senaryolari -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between">
+        <div>
+          <h2 class="text-sm font-semibold text-white flex items-center gap-2 mb-2">
+            <i data-lucide="flask-conical" class="w-4 h-4 text-amber-400" aria-hidden="true"></i>
+            Test ve Simülasyon Senaryoları
+          </h2>
+          <p class="text-[11px] text-slate-400 mb-3">
+            Canlı modda Gaz, Yangın, Deprem ve Su Baskını testleri ilgili kartlara MQTT komutu gönderir; simülasyon modunda yerel önizleme yapar.
+          </p>
+          <div class="grid grid-cols-2 gap-2">
+            <button id="simGazBtn" type="button" class="px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Gaz Kaçağı</button>
+            <button id="simYanginBtn" type="button" class="px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Yangın</button>
+            <button id="simDepremBtn" type="button" class="px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Deprem</button>
+            <button id="simSuBtn" type="button" class="px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Su Baskını</button>
+          </div>
+        </div>
+        <button id="simNormalBtn" type="button" class="w-full mt-3 px-3 py-2 rounded-lg text-xs font-medium bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 transition">Tüm Alarmları Sıfırla</button>
+      </div>
+    </section>
+
+    <!-- Harita ve Canli Sensor Grafigi -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 class="text-sm font-semibold text-white flex items-center gap-2">
+            <i data-lucide="map-pin" class="w-4 h-4 text-rose-400" aria-hidden="true"></i>
+            Canlı Konum (GPS / Yedek)
+          </h2>
+          <div class="flex items-center gap-2 flex-wrap">
+            <span id="haritaKoordinatEtiket" aria-live="polite" class="text-xs font-mono text-slate-400">40.742248, 30.325734</span>
+            <button id="konumSifirlaBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+              <i data-lucide="crosshair" class="w-3.5 h-3.5" aria-hidden="true"></i>
+              Konumu Sıfırla
+            </button>
+          </div>
+        </div>
+        <div id="haritaAlani" tabindex="-1" role="region" aria-label="Canlı konum haritası" class="w-full rounded-xl overflow-hidden border border-slate-800" style="height: 290px;"></div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 class="text-sm font-semibold text-white flex items-center gap-2">
+            <i data-lucide="line-chart" class="w-4 h-4 text-emerald-400" aria-hidden="true"></i>
+            Gerçek Zamanlı Sensör Akışı (Sıcaklık &amp; Su)
+          </h2>
+          <span id="grafikEsikEtiket" class="text-xs text-slate-400">Eşik: Sıcaklık 60 °C • Su 200 • Deprem 0.15g</span>
+        </div>
+        <div class="relative h-72 w-full">
+          <canvas id="sensorGrafik"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Olay ve Komut Gecmisi Tablosu -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h2 id="kayitTabloBaslik" class="text-sm font-semibold text-white flex items-center gap-2">
+          <i data-lucide="list-checks" class="w-4 h-4 text-sky-400" aria-hidden="true"></i>
+          Olay ve Müdahale Kayıtları
+        </h2>
+        <div class="flex items-center gap-2">
+          <button id="csvIndirBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+            <i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            CSV İndir
+          </button>
+          <button id="kayitTemizleBtn" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition">Temizle</button>
+        </div>
+      </div>
+      <div class="overflow-x-auto" tabindex="0" role="region" aria-labelledby="kayitTabloBaslik">
+        <table class="w-full text-left text-xs">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400">
+              <th scope="col" class="py-2.5 pr-4 font-semibold">Saat</th>
+              <th scope="col" class="py-2.5 pr-4 font-semibold">Birim</th>
+              <th scope="col" class="py-2.5 pr-4 font-semibold">Olay / Kaynak</th>
+              <th scope="col" class="py-2.5 pr-4 font-semibold">Durum / Değer</th>
+              <th scope="col" class="py-2.5 pr-4 font-semibold">Aksiyon</th>
+              <th scope="col" class="py-2.5 font-semibold">Seviye</th>
+            </tr>
+          </thead>
+          <tbody id="kayitTabloGovdesi" class="divide-y divide-slate-800/70 text-slate-200"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- EMQX Baglanti Ayarlari Modali -->
+  <dialog id="ayarModali" aria-labelledby="ayarModalBaslik" class="bg-transparent p-4 max-w-md w-full m-auto">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full p-6 space-y-4 shadow-2xl text-slate-100">
+      <div class="flex items-center justify-between">
+        <h3 id="ayarModalBaslik" class="text-base font-bold text-white">EMQX Cloud Serverless Bağlantı Ayarları</h3>
+        <button id="ayarKapatBtn" type="button" aria-label="Ayar penceresini kapat" class="text-slate-400 hover:text-white p-1 rounded-lg">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <p class="text-xs text-slate-400 leading-relaxed">
+        Gerçek ESP8266 cihazlarınızla haberleşmek için EMQX Cloud Serverless WebSocket TLS bilgilerinizi girin (varsayılan port 8084). Bilgiler tarayıcınızda yerel olarak saklanır.
+      </p>
+      <div class="space-y-3">
+        <div>
+          <label for="brokerAdresGiris" class="block text-xs font-medium text-slate-300 mb-1">Cluster Adresi (Host)</label>
+          <input id="brokerAdresGiris" type="text" autocomplete="off" placeholder="xxxxxxxx.ala.eu-central-1.emqxsl.com" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500" />
+        </div>
+        <div>
+          <label for="brokerPortGiris" class="block text-xs font-medium text-slate-300 mb-1">WebSocket TLS Portu (EMQX: 8084)</label>
+          <input id="brokerPortGiris" type="number" value="8084" min="1" max="65535" autocomplete="off" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500" />
+        </div>
+        <div>
+          <label for="brokerKullaniciGiris" class="block text-xs font-medium text-slate-300 mb-1">Kullanıcı Adı</label>
+          <input id="brokerKullaniciGiris" type="text" autocomplete="username" placeholder="emqx_kullanici" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500" />
+        </div>
+        <div>
+          <label for="brokerSifreGiris" class="block text-xs font-medium text-slate-300 mb-1">Şifre</label>
+          <input id="brokerSifreGiris" type="password" autocomplete="current-password" placeholder="••••••••" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500" />
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-2">
+        <button id="simulasyonaDonBtn" type="button" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition">Simülasyon Modu</button>
+        <button id="mqttBaglanBtn" type="button" class="px-4 py-2 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition">Canlı Bağlan</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script>
+    // --- KONUM VE ESIK SABITLERI (CIHAZ YAZILIMLARI ILE BIREBIR UYUMLU) ---
+    const YEDEK_KONUM_ENLEM = 40.74224774342719;
+    const YEDEK_KONUM_BOYLAM = 30.32573381041425;
+    const KONUM_ODAK_DEGISIM_ESIGI = 0.00005;
+    const SICAKLIK_ESIK_C = 60.0;
+    const SU_ESIK_DEGERI = 200;
+    const DEPREM_HAFIF_ESIK_G = 0.08;
+    const DEPREM_KRITIK_ESIK_G = 0.15;
+
+    function konumKaynaginiNormalizeEt(hamKaynak, gpsGecerli) {
+      if (hamKaynak === 'GPS_UYDU') {
+        return 'GPS_UYDU';
+      }
+      if (!hamKaynak && gpsGecerli === true) {
+        return 'GPS_UYDU';
+      }
+      return 'TANIMLI_KONUM';
+    }
+
+    function guvenliSayiAl(deger, varsayilan) {
+      const sayi = Number(deger);
+      return Number.isFinite(sayi) ? sayi : varsayilan;
+    }
+
+    function gecerliKoordinatMi(enlem, boylam) {
+      return (
+        typeof enlem === 'number' &&
+        typeof boylam === 'number' &&
+        Number.isFinite(enlem) &&
+        Number.isFinite(boylam) &&
+        enlem >= -90 && enlem <= 90 &&
+        boylam >= -180 && boylam <= 180 &&
+        !(enlem === 0 && boylam === 0)
+      );
+    }
+
+    function modalAc(modalEl) {
+      if (!modalEl) return;
+      if (typeof modalEl.showModal === 'function') {
+        if (!modalEl.open) modalEl.showModal();
+      } else {
+        modalEl.classList.remove('hidden');
+      }
+    }
+
+    function modalKapat(modalEl) {
+      if (!modalEl) return;
+      if (typeof modalEl.close === 'function') {
+        if (modalEl.open) modalEl.close();
+      } else {
+        modalEl.classList.add('hidden');
+      }
+    }
+
+    // --- UYGULAMA DURUMU ---
+    const durum = {
+      canliModMu: false,
+      mqttIstemci: null,
+      simulasyonZamanlayici: null,
+      enlem: YEDEK_KONUM_ENLEM,
+      boylam: YEDEK_KONUM_BOYLAM,
+      konumKaynak: 'TANIMLI_KONUM',
+      konumDetay: 'MASTER_TANIMLI_KONUM',
+      uyduSayisi: 0,
+      konumKilitlendiMi: false,
+      sonOdakEnlem: YEDEK_KONUM_ENLEM,
+      sonOdakBoylam: YEDEK_KONUM_BOYLAM,
+      sonOdakKaynak: '',
+      sicaklikC: 25.0,
+      sicaklikAlarm: false,
+      gazAlgilandi: false,
+      alevAlgilandi: false,
+      suSeviyesi: 42,
+      suBaskini: false,
+      mpuHazir: true,
+      salonKalibre: true,
+      anlikIvmeG: 0.0,
+      depremSeviyesi: 'NORMAL',
+      titresimAlgilandi: false,
+      salonLokalUyari: false,
+      sonDepremRaporId: 0,
+      sonDepremRaporMetni: '',
+      vanaKapali: false,
+      birimAlarmlari: {
+        master: false,
+        mutfak: false,
+        salon: false
+      },
+      alarmAktif: false,
+      alarmSusturuldu: false,
+      panikAktif: true,
+      sonOlay: 'NORMAL',
+      mutfakSonTelemetriImza: '',
+      salonSonTelemetriImza: '',
+      sonKayitImza: '',
+      sonKayitZamaniMs: 0,
+      cihazlar: {
+        master: true,
+        mutfak: true,
+        salon: true
+      },
+      kayitlar: []
+    };
+
+    let harita = null;
+    let konumIsaretci = null;
+    let sensorGrafik = null;
+
+    function genelAlarmDurumuGuncelle() {
+      durum.alarmAktif = Boolean(
+        durum.birimAlarmlari.master ||
+        durum.birimAlarmlari.mutfak ||
+        durum.birimAlarmlari.salon
+      );
+      if (!durum.alarmAktif) {
+        durum.alarmSusturuldu = false;
+      }
+    }
+
+    // --- YARDIMCI FONKSIYONLAR ---
+    function saatMetniAl() {
+      return new Date().toLocaleTimeString('tr-TR', { hour12: false });
+    }
+
+    function bildirimGoster(mesaj, tur) {
+      const kutu = document.getElementById('bildirimKutusu');
+      if (!kutu) return;
+      kutu.textContent = mesaj;
+      kutu.className = 'fixed bottom-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-sm font-medium shadow-xl transition';
+      if (tur === 'hata') {
+        kutu.classList.add('bg-rose-950', 'border-rose-500/60', 'text-rose-200');
+      } else if (tur === 'basari') {
+        kutu.classList.add('bg-emerald-950', 'border-emerald-500/60', 'text-emerald-200');
+      } else {
+        kutu.classList.add('bg-slate-900', 'border-sky-500/50', 'text-sky-200');
+      }
+      clearTimeout(kutu._zamanlayici);
+      kutu._zamanlayici = setTimeout(() => kutu.classList.add('hidden'), 3500);
+    }
+
+    // --- KAYIT BICIMLENDIRME YARDIMCILARI ---
+    function birimEtiketiAl(hamBirim) {
+      const temiz = String(hamBirim || '').trim();
+      const kucuk = temiz.toLowerCase();
+      if (!temiz) return 'Sistem';
+      if (kucuk.includes('mutfak')) return 'Mutfak';
+      if (kucuk.includes('master') || kucuk.includes('antre')) return 'Master';
+      if (kucuk.includes('salon')) return 'Salon';
+      if (kucuk.includes('panel')) return 'Web Panel';
+      if (kucuk.includes('sistem')) return 'Sistem';
+      return temiz;
+    }
+
+    function siddetEtiketiAl(siddetKodu) {
+      const ust = String(siddetKodu || '').trim().toUpperCase();
+      const tablo = {
+        SIDDETLI: 'Şiddetli',
+        ORTA_KRITIK: 'Orta (Kritik)',
+        HAFIF_P_DALGASI: 'Hafif (P-Dalgası)',
+        NORMAL: 'Normal'
+      };
+      return tablo[ust] || 'Normal';
+    }
+
+    function olayEtiketiAl(hamOlay) {
+      const temiz = String(hamOlay || '').trim();
+      const ust = temiz.toUpperCase();
+      const tablo = {
+        MUTFAK_PANIK_BUTONU: 'Panik Butonu',
+        MASTER_PANIK_BUTONU: 'Panik Butonu',
+        SALON_PANIK_BUTONU: 'Panik Butonu',
+        YANGIN: 'Yangın',
+        YANGIN_TEST: 'Yangın Testi',
+        YANGIN_TESTI: 'Yangın Testi',
+        TEST_YANGIN: 'Yangın Testi',
+        ALEV_TESTI: 'Yangın Testi',
+        GAZ_KACAGI: 'Gaz Kaçağı',
+        GAZ_KACAGI_TEST: 'Gaz Kaçağı Testi',
+        GAZ_TESTI: 'Gaz Kaçağı Testi',
+        TEST_GAZ: 'Gaz Kaçağı Testi',
+        YUKSEK_SICAKLIK: 'Yüksek Sıcaklık',
+        DEPREM_KRITIK: 'Deprem (Kritik)',
+        DEPREM_KRITIK_TEST: 'Deprem Testi (Kritik)',
+        DEPREM_TESTI: 'Deprem Testi',
+        DEPREM_P_DALGASI: 'Deprem / Sarsıntı',
+        DEPREM_RISKI: 'Deprem / Sarsıntı',
+        DEPREM_ON_RAPORU: 'Deprem Ön Raporu',
+        SU_BASKINI: 'Su Baskını',
+        SU_BASKINI_TEST: 'Su Baskını Testi',
+        SU_TESTI: 'Su Baskını Testi',
+        VANA_KAPAT: 'Komut: Vanayı Kapat',
+        VANA_AC: 'Komut: Vanayı Aç',
+        ALARM_SUSTUR: 'Komut: Alarmı Sustur',
+        ALARM_SIFIRLA: 'Normale Dönüş',
+        ALARM_IPTAL: 'Normale Dönüş',
+        NORMALE_DON: 'Normale Dönüş',
+        NORMAL: 'Normale Dönüş',
+        PANIK_PASIF: 'Komut: Panik Pasif',
+        PANIK_AKTIF: 'Komut: Panik Aktif',
+        KONUM_SIFIRLA: 'Komut: Konumu Sıfırla',
+        KALIBRASYON_SIFIRLA: 'Komut: MPU Kalibrasyonu',
+        DURUM_SORGULA: 'Komut: Durum Sorgula',
+        SISTEM_TESTI: 'Sistem Testi',
+        MUTFAK_SISTEM_TESTI: 'Sistem Testi',
+        SALON_SISTEM_TESTI: 'Sistem Testi',
+        SISTEM_TESTI_BASARILI: 'Sistem Testi'
+      };
+      if (tablo[ust]) {
+        return tablo[ust];
+      }
+      if (/^[A-Z0-9_]+$/.test(temiz)) {
+        return temiz
+          .toLowerCase()
+          .split('_')
+          .filter(Boolean)
+          .map((k) => k.charAt(0).toUpperCase() + k.slice(1))
+          .join(' ');
+      }
+      return temiz || 'Durum Olayı';
+    }
+
+    function oncelikEtiketiAl(oncelik) {
+      const ust = String(oncelik || '').toUpperCase();
+      if (ust === 'KRITIK') return 'Kritik';
+      if (ust === 'KOMUT') return 'Komut';
+      return 'Bilgi';
+    }
+
+    function mutfakDurumOzetiOlustur(hedefDurum) {
+      const sicaklik = Number.isFinite(hedefDurum.sicaklikC) ? hedefDurum.sicaklikC.toFixed(1) + ' °C' : '-';
+      const gazDurum = hedefDurum.gazAlgilandi ? 'Gaz: Alarm' : 'Gaz: Normal';
+      const alevDurum = hedefDurum.alevAlgilandi ? 'Alev: Alarm' : 'Alev: Normal';
+      const panikDurum = hedefDurum.panikAktif ? 'Panik: Aktif' : 'Panik: Pasif';
+      return sicaklik + ' • ' + gazDurum + ' • ' + alevDurum + ' • ' + panikDurum;
+    }
+
+    function salonDurumOzetiOlustur(hedefDurum) {
+      const suMetin = 'Su: ' + guvenliSayiAl(hedefDurum.suSeviyesi, 0) + (hedefDurum.suBaskini ? ' (Alarm)' : ' (Normal)');
+      const mpuMetin = hedefDurum.mpuHazir
+        ? ('İvme: ' + guvenliSayiAl(hedefDurum.anlikIvmeG, 0).toFixed(3) + ' g (' + siddetEtiketiAl(hedefDurum.depremSeviyesi) + ')')
+        : 'MPU-6050: Yok';
+      const panikMetin = hedefDurum.panikAktif ? 'Panik: Aktif' : 'Panik: Pasif';
+      return suMetin + ' • ' + mpuMetin + ' • ' + panikMetin;
+    }
+
+    function masterDurumOzetiOlustur(hedefDurum) {
+      const koord = guvenliSayiAl(hedefDurum.enlem, YEDEK_KONUM_ENLEM).toFixed(6) + ', ' +
+                    guvenliSayiAl(hedefDurum.boylam, YEDEK_KONUM_BOYLAM).toFixed(6);
+      const kaynak = konumKaynaginiNormalizeEt(hedefDurum.konumKaynak, false);
+      return koord + ' • ' + kaynak;
+    }
+
+    function komutHedefBirimiAl(komutAdi) {
+      const ust = String(komutAdi || '').toUpperCase();
+      if (ust === 'VANA_KAPAT' || ust === 'VANA_AC' || ust === 'GAZ_TESTI' || ust === 'YANGIN_TESTI' || ust === 'DURUM_SORGULA') {
+        return 'Mutfak';
+      }
+      if (ust === 'KONUM_SIFIRLA') {
+        return 'Master';
+      }
+      if (ust === 'KALIBRASYON_SIFIRLA' ||
+          ust === 'SU_TESTI' ||
+          ust === 'SU_BASKINI_TEST' ||
+          ust === 'DEPREM_TESTI' ||
+          ust === 'DEPREM_KRITIK_TEST') {
+        return 'Salon';
+      }
+      return 'Web Panel';
+    }
+
+    function komutDurumOzetiAl(komutAdi, hedefDurum) {
+      const hedefBirim = komutHedefBirimiAl(komutAdi);
+      if (hedefBirim === 'Mutfak') return mutfakDurumOzetiOlustur(hedefDurum);
+      if (hedefBirim === 'Salon') return salonDurumOzetiOlustur(hedefDurum);
+      if (hedefBirim === 'Master') return masterDurumOzetiOlustur(hedefDurum);
+      return 'Sıcaklık: ' + guvenliSayiAl(hedefDurum.sicaklikC, 0).toFixed(1) + ' °C • Su: ' + guvenliSayiAl(hedefDurum.suSeviyesi, 0);
+    }
+
+    function komutAksiyonuAl(komutAdi) {
+      const ust = String(komutAdi || '').toUpperCase();
+      const tablo = {
+        VANA_KAPAT: 'Gaz Vanası Kapatıldı (90°)',
+        VANA_AC: 'Gaz Vanası Açıldı (0°)',
+        ALARM_SUSTUR: 'Alarm Susturuldu',
+        ALARM_SIFIRLA: 'Sistem Normale Döndü • Gaz Vanası Açıldı (0°)',
+        ALARM_IPTAL: 'Sistem Normale Döndü • Gaz Vanası Açıldı (0°)',
+        NORMALE_DON: 'Sistem Normale Döndü • Gaz Vanası Açıldı (0°)',
+        PANIK_PASIF: 'Panik Butonu Pasif Yapıldı',
+        PANIK_AKTIF: 'Panik Butonu Aktif Yapıldı',
+        KONUM_SIFIRLA: 'Yedek Konuma Dönüldü',
+        KALIBRASYON_SIFIRLA: 'MPU-6050 Yeniden Kalibre Ediliyor',
+        DURUM_SORGULA: 'Anlık Durum ve Telemetri İstendi',
+        SISTEM_TESTI: 'Doğrulama Testi • ntfy Bildirimi Gönderildi',
+        GAZ_TESTI: 'Gaz Vanası Kapatıldı (90°) • ntfy Bildirimi Gönderildi',
+        YANGIN_TESTI: 'Gaz Vanası Kapatıldı (90°) • ntfy Bildirimi Gönderildi',
+        SU_TESTI: 'Acil Uyarı Aktif • ntfy Bildirimi Gönderildi',
+        SU_BASKINI_TEST: 'Acil Uyarı Aktif • ntfy Bildirimi Gönderildi',
+        DEPREM_TESTI: 'Gaz Vanası Kapatıldı (90°) • Deprem Ön Raporu + ntfy Gönderildi',
+        DEPREM_KRITIK_TEST: 'Gaz Vanası Kapatıldı (90°) • Deprem Ön Raporu + ntfy Gönderildi'
+      };
+      return tablo[ust] || 'Komut İletildi';
+    }
+
+    function alarmAksiyonuAl(hamSebep, birim, vanaKapali) {
+      const ust = String(hamSebep || '').toUpperCase();
+      const otonomVanaKapatan = (
+        birim === 'Mutfak' ||
+        ust === 'DEPREM_KRITIK' ||
+        ust === 'DEPREM_KRITIK_TEST' ||
+        ust.includes('GAZ') ||
+        ust.includes('YANGIN') ||
+        ust.includes('SICAKLIK')
+      );
+      if (otonomVanaKapatan) {
+        return 'Gaz Vanası Kapatıldı (90°) • ntfy Bildirimi Gönderildi';
+      }
+      if (vanaKapali) {
+        return 'Acil Uyarı Aktif • Gaz Vanası Kapalı (90°) • ntfy Bildirimi Gönderildi';
+      }
+      return 'Acil Uyarı Aktif • ntfy Bildirimi Gönderildi';
+    }
+
+    function kayitEkle(birim, olay, deger, oncelik, aksiyon) {
+      const temizBirim = birimEtiketiAl(birim);
+      const temizOlay = olayEtiketiAl(olay);
+      const temizDeger = String(deger ?? '-').trim() || '-';
+      const temizOncelik = String(oncelik || 'BILGI').toUpperCase();
+      const temizAksiyon = String(aksiyon || '').trim() || (
+        temizOncelik === 'KRITIK'
+          ? alarmAksiyonuAl(olay, temizBirim, durum.vanaKapali)
+          : (durum.vanaKapali ? 'Gaz Vanası Kapalı (90°)' : 'Gaz Vanası Açık (0°)')
+      );
+
+      const imza = [temizBirim, temizOlay, temizDeger, temizAksiyon, temizOncelik].join('|');
+      const simdiMs = Date.now();
+      if (imza === durum.sonKayitImza && (simdiMs - durum.sonKayitZamaniMs) < 2500) {
+        return;
+      }
+      durum.sonKayitImza = imza;
+      durum.sonKayitZamaniMs = simdiMs;
+
+      durum.kayitlar.unshift({
+        saat: saatMetniAl(),
+        birim: temizBirim,
+        olay: temizOlay,
+        deger: temizDeger,
+        aksiyon: temizAksiyon,
+        oncelik: temizOncelik
+      });
+      if (durum.kayitlar.length > 30) {
+        durum.kayitlar.pop();
+      }
+      tabloGuncelle();
+    }
+
+    // --- ARAYUZ GUNCELLEME ---
+    function cihazRozetiGuncelle(elementId, cevrimiciMi) {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      el.textContent = cevrimiciMi ? 'Çevrimiçi' : 'Çevrimdışı';
+      el.className = cevrimiciMi
+        ? 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+        : 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30';
+    }
+
+    function arayuzGuncelle() {
+      cihazRozetiGuncelle('durumMaster', durum.cihazlar.master);
+      cihazRozetiGuncelle('durumMutfak', durum.cihazlar.mutfak);
+      cihazRozetiGuncelle('durumSalon', durum.cihazlar.salon);
+
+      // Mutfak karti: LM35 sicaklik + MQ-2 DO + IR Alev DO
+      const sicaklikEl = document.getElementById('sicaklikDegerMetin');
+      const yuksekSicaklikMi = durum.sicaklikAlarm || (durum.sicaklikC >= SICAKLIK_ESIK_C);
+      sicaklikEl.textContent = guvenliSayiAl(durum.sicaklikC, 0).toFixed(1);
+      sicaklikEl.className = yuksekSicaklikMi ? 'text-rose-400' : 'text-white';
+
+      const gazEl = document.getElementById('gazDurumMetin');
+      gazEl.textContent = durum.gazAlgilandi ? 'Gaz (MQ-2 DO): GAZ KAÇAĞI!' : 'Gaz (MQ-2 DO): Normal';
+      gazEl.className = durum.gazAlgilandi ? 'text-xs text-rose-400 font-semibold mt-1' : 'text-xs text-emerald-400 mt-1';
+
+      const alevEl = document.getElementById('alevDurumMetin');
+      alevEl.textContent = durum.alevAlgilandi ? 'Alev (IR DO): YANGIN ALGILANDI!' : 'Alev (IR DO): Güvenli';
+      alevEl.className = durum.alevAlgilandi ? 'text-xs text-rose-400 font-semibold mt-0.5' : 'text-xs text-emerald-400 mt-0.5';
+
+      // Salon karti: Su seviyesi (esik 200) + MPU-6050 ivme/deprem
+      const suEl = document.getElementById('suDegerMetin');
+      const suAlarmMi = durum.suBaskini || (durum.suSeviyesi >= SU_ESIK_DEGERI);
+      suEl.textContent = Math.round(guvenliSayiAl(durum.suSeviyesi, 0));
+      suEl.className = suAlarmMi ? 'text-rose-400' : 'text-white';
+
+      const suDurumEl = document.getElementById('suDurumMetin');
+      suDurumEl.textContent = suAlarmMi ? 'Su Sensörü: SU BASKINI ALGILANDI!' : 'Su Sensörü: Normal';
+      suDurumEl.className = suAlarmMi ? 'text-xs text-rose-400 font-semibold mt-1' : 'text-xs text-emerald-400 mt-1';
+
+      const depremEl = document.getElementById('depremDurumMetin');
+      if (!durum.mpuHazir) {
+        depremEl.textContent = 'MPU-6050: Bağlı Değil / Hata';
+        depremEl.className = 'text-xs text-amber-400 font-medium mt-0.5';
+      } else if (!durum.salonKalibre) {
+        depremEl.textContent = 'MPU-6050: Kalibre Ediliyor...';
+        depremEl.className = 'text-xs text-sky-400 font-medium mt-0.5';
+      } else {
+        const ivmeStr = guvenliSayiAl(durum.anlikIvmeG, 0).toFixed(3) + ' g';
+        const siddetStr = siddetEtiketiAl(durum.depremSeviyesi);
+        const sarsintiAktifMi = durum.titresimAlgilandi || durum.anlikIvmeG >= DEPREM_HAFIF_ESIK_G;
+        depremEl.textContent = sarsintiAktifMi
+          ? 'MPU-6050: SARSINTI! ' + ivmeStr + ' (' + siddetStr + ')'
+          : 'MPU-6050: Hazır • ' + ivmeStr + ' (' + siddetStr + ')';
+        depremEl.className = sarsintiAktifMi
+          ? 'text-xs text-rose-400 font-semibold mt-0.5'
+          : 'text-xs text-emerald-400 mt-0.5';
+      }
+
+      const sonRaporEl = document.getElementById('sonDepremRaporMetin');
+      if (sonRaporEl) {
+        if (durum.sonDepremRaporMetni) {
+          sonRaporEl.textContent = durum.sonDepremRaporMetni;
+          sonRaporEl.classList.remove('hidden');
+        } else {
+          sonRaporEl.textContent = '';
+          sonRaporEl.classList.add('hidden');
+        }
+      }
+
+      // Vana karti
+      const vanaRozet = document.getElementById('vanaRozet');
+      const vanaMetin = document.getElementById('vanaDurumMetin');
+      if (durum.vanaKapali) {
+        vanaRozet.textContent = 'Kapalı (90°)';
+        vanaRozet.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30';
+        vanaMetin.textContent = 'Gaz / Elektrik Hattı Kesildi';
+      } else {
+        vanaRozet.textContent = 'Açık (0°)';
+        vanaRozet.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30';
+        vanaMetin.textContent = 'Normal Akış Aktif';
+      }
+
+      // Master ve harita konum ozeti
+      const koordinatStr = durum.enlem.toFixed(6) + ', ' + durum.boylam.toFixed(6);
+      const aktifKaynak = konumKaynaginiNormalizeEt(durum.konumKaynak, false);
+      const konumEtiket = aktifKaynak === 'GPS_UYDU'
+        ? 'GPS_UYDU (' + durum.uyduSayisi + ' uydu)'
+        : 'TANIMLI_KONUM';
+
+      const panikMetin = durum.panikAktif ? 'Panik Aktif' : 'Panik Pasif';
+      document.getElementById('gpsOzetMetin').textContent = koordinatStr;
+      document.getElementById('haritaKoordinatEtiket').textContent = koordinatStr + ' • ' + konumEtiket;
+      document.getElementById('masterAltMetin').textContent = (durum.alarmAktif
+        ? (durum.alarmSusturuldu ? konumEtiket + ' • Buzzer Susturuldu' : konumEtiket + ' • Buzzer Çalıyor')
+        : konumEtiket + ' • Buzzer Hazır') + ' • ' + panikMetin;
+
+      // Panik rozeti ve butonu
+      const panikRozet = document.getElementById('panikDurumRozet');
+      const panikBtn = document.getElementById('panikDurumBtn');
+      const panikBtnMetin = document.getElementById('panikDurumBtnMetin');
+      if (panikRozet && panikBtn && panikBtnMetin) {
+        if (durum.panikAktif) {
+          panikRozet.textContent = 'Panik Butonu: Aktif';
+          panikRozet.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+          panikBtn.setAttribute('aria-pressed', 'false');
+          panikBtn.className = 'flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-fuchsia-600/15 hover:bg-fuchsia-600/25 border border-fuchsia-500/40 text-fuchsia-300 text-xs font-semibold transition';
+          panikBtnMetin.textContent = 'Paniği Pasif Yap';
+        } else {
+          panikRozet.textContent = 'Panik Butonu: Pasif';
+          panikRozet.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30';
+          panikBtn.setAttribute('aria-pressed', 'true');
+          panikBtn.className = 'flex flex-col items-center justify-center gap-1.5 p-3.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition';
+          panikBtnMetin.textContent = 'Paniği Aktif Yap';
+        }
+      }
+
+      // Alarm bandi
+      const band = document.getElementById('alarmBandi');
+      if (durum.alarmAktif) {
+        band.classList.remove('hidden');
+        document.getElementById('alarmDetayMetni').textContent = durum.sonOlay + (durum.alarmSusturuldu ? ' (Ses Susturuldu)' : '');
+      } else {
+        band.classList.add('hidden');
+      }
+
+      if (konumIsaretci && harita) {
+        konumIsaretci.setLatLng([durum.enlem, durum.boylam]);
+        konumIsaretci.setPopupContent('Master Ünite Konumu (' + konumEtiket + ')');
+      }
+    }
+
+    function tabloGuncelle() {
+      const govde = document.getElementById('kayitTabloGovdesi');
+      if (!govde) return;
+      govde.innerHTML = '';
+
+      if (durum.kayitlar.length === 0) {
+        const satir = document.createElement('tr');
+        satir.innerHTML = '<td colspan="6" class="py-4 text-center text-slate-500">Henüz kayıt bulunmuyor.</td>';
+        govde.appendChild(satir);
+        return;
+      }
+
+      durum.kayitlar.forEach((k) => {
+        const satir = document.createElement('tr');
+        let rozetSinif = 'bg-slate-800 text-slate-300';
+        if (k.oncelik === 'KRITIK') rozetSinif = 'bg-rose-500/20 text-rose-300 border border-rose-500/40';
+        else if (k.oncelik === 'KOMUT') rozetSinif = 'bg-sky-500/20 text-sky-300 border border-sky-500/40';
+        else if (k.oncelik === 'BILGI') rozetSinif = 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+
+        satir.innerHTML =
+          '<td class="py-2.5 pr-4 font-mono text-slate-400 whitespace-nowrap"></td>' +
+          '<td class="py-2.5 pr-4 font-semibold text-white whitespace-nowrap"></td>' +
+          '<td class="py-2.5 pr-4 font-medium text-slate-100"></td>' +
+          '<td class="py-2.5 pr-4 text-slate-300"></td>' +
+          '<td class="py-2.5 pr-4 text-slate-200"></td>' +
+          '<td class="py-2.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ' + rozetSinif + '"></span></td>';
+
+        satir.children[0].textContent = k.saat;
+        satir.children[1].textContent = k.birim;
+        satir.children[2].textContent = k.olay;
+        satir.children[3].textContent = k.deger;
+        satir.children[4].textContent = k.aksiyon;
+        satir.children[5].children[0].textContent = oncelikEtiketiAl(k.oncelik);
+        govde.appendChild(satir);
+      });
+    }
+
+    // --- GRAFIK VE HARITA ---
+    function haritayiKonumaMerkezle(enlem, boylam, varsayilanZoomZorla) {
+      if (!gecerliKoordinatMi(enlem, boylam)) {
+        return false;
+      }
+      if (konumIsaretci && typeof konumIsaretci.setLatLng === 'function') {
+        konumIsaretci.setLatLng([enlem, boylam]);
+      }
+      if (!harita) {
+        return false;
+      }
+      const mevcutZoom = (typeof harita.getZoom === 'function' && Number.isFinite(harita.getZoom()))
+        ? harita.getZoom()
+        : 15;
+      const hedefZoom = varsayilanZoomZorla ? 15 : Math.max(mevcutZoom, 15);
+      const azaltilmisHareket = (
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      );
+      if (typeof harita.setView === 'function') {
+        harita.setView([enlem, boylam], hedefZoom, { animate: !azaltilmisHareket });
+        return true;
+      }
+      if (typeof harita.panTo === 'function') {
+        harita.panTo([enlem, boylam]);
+        return true;
+      }
+      return false;
+    }
+
+    function konumOgesineOdaklan() {
+      const ayarModali = document.getElementById('ayarModali');
+      if (ayarModali && ayarModali.open) {
+        return false;
+      }
+      const aktifEl = document.activeElement;
+      if (aktifEl && typeof aktifEl.tagName === 'string') {
+        const etiket = aktifEl.tagName.toUpperCase();
+        if (etiket === 'INPUT' || etiket === 'TEXTAREA' || etiket === 'SELECT') {
+          return false;
+        }
+      }
+      const hedefEl = document.getElementById('haritaAlani') || document.getElementById('konumSifirlaBtn');
+      if (!hedefEl || typeof hedefEl.focus !== 'function') {
+        return false;
+      }
+      try {
+        hedefEl.focus({ preventScroll: true });
+      } catch (e) {
+        hedefEl.focus();
+      }
+      return true;
+    }
+
+    function konumGuncelleVeOdakla(hamEnlem, hamBoylam, hamKaynak, gpsGecerli, hamDetay, zorlaOdakla) {
+      const aktifKaynak = konumKaynaginiNormalizeEt(hamKaynak, gpsGecerli);
+      let hedefEnlem = durum.enlem;
+      let hedefBoylam = durum.boylam;
+      let gecerliKilit = false;
+
+      if (gecerliKoordinatMi(hamEnlem, hamBoylam)) {
+        hedefEnlem = hamEnlem;
+        hedefBoylam = hamBoylam;
+        gecerliKilit = true;
+      } else if (aktifKaynak === 'TANIMLI_KONUM') {
+        hedefEnlem = YEDEK_KONUM_ENLEM;
+        hedefBoylam = YEDEK_KONUM_BOYLAM;
+        gecerliKilit = true;
+      }
+
+      if (!gecerliKilit) {
+        return false;
+      }
+
+      durum.enlem = hedefEnlem;
+      durum.boylam = hedefBoylam;
+      durum.konumKaynak = aktifKaynak;
+      if (typeof hamDetay === 'string' && hamDetay.length > 0) {
+        durum.konumDetay = hamDetay;
+      } else {
+        durum.konumDetay = aktifKaynak === 'GPS_UYDU' ? 'GPS_FIX' : 'MASTER_TANIMLI_KONUM';
+      }
+
+      const ilkKilitMi = !durum.konumKilitlendiMi;
+      const kaynakDegistiMi = (durum.sonOdakKaynak !== '' && durum.sonOdakKaynak !== aktifKaynak);
+      const koordDegistiMi = (
+        Math.abs(hedefEnlem - durum.sonOdakEnlem) >= KONUM_ODAK_DEGISIM_ESIGI ||
+        Math.abs(hedefBoylam - durum.sonOdakBoylam) >= KONUM_ODAK_DEGISIM_ESIGI
+      );
+
+      if (zorlaOdakla || ilkKilitMi || kaynakDegistiMi || koordDegistiMi) {
+        durum.konumKilitlendiMi = true;
+        durum.sonOdakEnlem = hedefEnlem;
+        durum.sonOdakBoylam = hedefBoylam;
+        durum.sonOdakKaynak = aktifKaynak;
+        haritayiKonumaMerkezle(hedefEnlem, hedefBoylam, Boolean(zorlaOdakla));
+        konumOgesineOdaklan();
+        return true;
+      }
+      return false;
+    }
+
+    function haritaBaslat() {
+      harita = L.map('haritaAlani', { zoomControl: true }).setView([durum.enlem, durum.boylam], 15);
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Esri World Street Map',
+        maxZoom: 18
+      }).addTo(harita);
+
+      konumIsaretci = L.circleMarker([durum.enlem, durum.boylam], {
+        radius: 9,
+        fillColor: '#f43f5e',
+        color: '#ffffff',
+        weight: 2,
+        opacity: 1,
+        fillOpacity: 0.9
+      }).addTo(harita).bindPopup('Master Ünite Konumu (TANIMLI_KONUM)');
+    }
+
+    function grafikBaslat() {
+      const tuval = document.getElementById('sensorGrafik');
+      const baslangicEtiket = [];
+      const baslangicSicaklik = [];
+      const baslangicSu = [];
+      for (let i = 9; i >= 0; i--) {
+        baslangicEtiket.push('-' + (i * 3) + 'sn');
+        baslangicSicaklik.push(Number((24.2 + Math.random() * 1.4).toFixed(1)));
+        baslangicSu.push(30 + Math.floor(Math.random() * 20));
+      }
+
+      sensorGrafik = new Chart(tuval, {
+        type: 'line',
+        data: {
+          labels: baslangicEtiket,
+          datasets: [
+            {
+              label: 'Mutfak Sıcaklık (LM35 °C)',
+              data: baslangicSicaklik,
+              yAxisID: 'ySicaklik',
+              borderColor: '#f59e0b',
+              backgroundColor: 'rgba(245, 158, 11, 0.12)',
+              tension: 0.35,
+              fill: true,
+              pointRadius: 2
+            },
+            {
+              label: 'Salon Su Seviyesi (ADC)',
+              data: baslangicSu,
+              yAxisID: 'ySu',
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56, 189, 248, 0.12)',
+              tension: 0.35,
+              fill: true,
+              pointRadius: 2
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            ySicaklik: {
+              type: 'linear',
+              position: 'left',
+              min: 0,
+              max: 100,
+              grid: { color: 'rgba(148, 163, 184, 0.12)' },
+              ticks: { color: '#fbbf24' }
+            },
+            ySu: {
+              type: 'linear',
+              position: 'right',
+              min: 0,
+              max: 1023,
+              grid: { drawOnChartArea: false },
+              ticks: { color: '#38bdf8' }
+            },
+            x: {
+              grid: { display: false },
+              ticks: { color: '#94a3b8' }
+            }
+          },
+          plugins: {
+            legend: { labels: { color: '#cbd5e1', boxWidth: 12 } }
+          }
+        }
+      });
+    }
+
+    function grafigeVeriEkle(sicaklikC, suSeviyesi) {
+      if (!sensorGrafik) return;
+      const temizSicaklik = Number(guvenliSayiAl(sicaklikC, 0).toFixed(1));
+      const temizSu = Math.max(0, Math.min(1023, Math.round(guvenliSayiAl(suSeviyesi, 0))));
+      sensorGrafik.data.labels.push(saatMetniAl());
+      sensorGrafik.data.datasets[0].data.push(temizSicaklik);
+      sensorGrafik.data.datasets[1].data.push(temizSu);
+      if (sensorGrafik.data.labels.length > 15) {
+        sensorGrafik.data.labels.shift();
+        sensorGrafik.data.datasets[0].data.shift();
+        sensorGrafik.data.datasets[1].data.shift();
+      }
+      sensorGrafik.update('none');
+    }
+
+    // --- KOMUT GONDERME (MQTT VEYA SIMULASYON) ---
+    function komutGonder(komutAdi) {
+      if (durum.canliModMu && durum.mqttIstemci && durum.mqttIstemci.connected) {
+        durum.mqttIstemci.publish('acildurum/komut', JSON.stringify({ komut: komutAdi }), { qos: 1 });
+        if (komutAdi === 'VANA_KAPAT') {
+          durum.vanaKapali = true;
+          arayuzGuncelle();
+        } else if (komutAdi === 'VANA_AC') {
+          durum.vanaKapali = false;
+          arayuzGuncelle();
+        } else if (komutAdi === 'ALARM_SUSTUR') {
+          durum.alarmSusturuldu = true;
+          durum.salonLokalUyari = false;
+          arayuzGuncelle();
+        } else if (komutAdi === 'PANIK_PASIF') {
+          durum.panikAktif = false;
+          if (durum.sonOlay.toUpperCase().includes('PANIK') || durum.sonOlay.toUpperCase().includes('PANİK')) {
+            durum.birimAlarmlari.master = false;
+            durum.birimAlarmlari.mutfak = false;
+            durum.birimAlarmlari.salon = false;
+            genelAlarmDurumuGuncelle();
+            durum.sonOlay = 'PANIK_PASIF';
+          }
+          arayuzGuncelle();
+        } else if (komutAdi === 'PANIK_AKTIF') {
+          durum.panikAktif = true;
+          arayuzGuncelle();
+        } else if (komutAdi === 'ALARM_SIFIRLA' || komutAdi === 'NORMALE_DON') {
+          durum.birimAlarmlari.master = false;
+          durum.birimAlarmlari.mutfak = false;
+          durum.birimAlarmlari.salon = false;
+          genelAlarmDurumuGuncelle();
+          durum.alevAlgilandi = false;
+          durum.gazAlgilandi = false;
+          durum.sicaklikAlarm = false;
+          durum.suBaskini = false;
+          durum.titresimAlgilandi = false;
+          durum.salonLokalUyari = false;
+          durum.depremSeviyesi = 'NORMAL';
+          durum.vanaKapali = false;
+          durum.panikAktif = true;
+          durum.sonOlay = 'NORMAL';
+          arayuzGuncelle();
+        } else if (komutAdi === 'KONUM_SIFIRLA') {
+          durum.uyduSayisi = 0;
+          konumGuncelleVeOdakla(YEDEK_KONUM_ENLEM, YEDEK_KONUM_BOYLAM, 'TANIMLI_KONUM', false, 'MASTER_TANIMLI_KONUM', true);
+          arayuzGuncelle();
+        }
+        kayitEkle(
+          komutHedefBirimiAl(komutAdi),
+          komutAdi,
+          komutDurumOzetiAl(komutAdi, durum),
+          'KOMUT',
+          komutAksiyonuAl(komutAdi)
+        );
+        bildirimGoster(olayEtiketiAl(komutAdi) + ' — ' + komutAksiyonuAl(komutAdi), 'basari');
+        return;
+      }
+
+      // Simulasyon modunda aninda uygula
+      if (komutAdi === 'VANA_KAPAT') {
+        durum.vanaKapali = true;
+        kayitEkle('Mutfak', 'VANA_KAPAT', mutfakDurumOzetiOlustur(durum), 'KOMUT', 'Gaz Vanası Kapatıldı (90°)');
+        bildirimGoster('Mutfak gaz vanası uzaktan kapatıldı.', 'basari');
+      } else if (komutAdi === 'VANA_AC') {
+        durum.vanaKapali = false;
+        kayitEkle('Mutfak', 'VANA_AC', mutfakDurumOzetiOlustur(durum), 'KOMUT', 'Gaz Vanası Açıldı (0°)');
+        bildirimGoster('Mutfak gaz vanası açıldı.', 'bilgi');
+      } else if (komutAdi === 'ALARM_SUSTUR') {
+        durum.alarmSusturuldu = true;
+        durum.salonLokalUyari = false;
+        kayitEkle('Web Panel', 'ALARM_SUSTUR', komutDurumOzetiAl(komutAdi, durum), 'KOMUT', 'Alarm Susturuldu');
+        bildirimGoster('Alarm uyarısı susturuldu.', 'bilgi');
+      } else if (komutAdi === 'PANIK_PASIF') {
+        durum.panikAktif = false;
+        if (durum.sonOlay.toUpperCase().includes('PANIK') || durum.sonOlay.toUpperCase().includes('PANİK')) {
+          durum.birimAlarmlari.master = false;
+          durum.birimAlarmlari.mutfak = false;
+          durum.birimAlarmlari.salon = false;
+          genelAlarmDurumuGuncelle();
+        }
+        if (!durum.alarmAktif) {
+          durum.sonOlay = 'PANIK_PASIF';
+        }
+        kayitEkle('Web Panel', 'PANIK_PASIF', komutDurumOzetiAl(komutAdi, durum), 'KOMUT', 'Panik Butonu Pasif Yapıldı');
+        bildirimGoster('Panik butonu pasif hale getirildi.', 'bilgi');
+      } else if (komutAdi === 'PANIK_AKTIF') {
+        durum.panikAktif = true;
+        if (!durum.alarmAktif && durum.sonOlay === 'PANIK_PASIF') {
+          durum.sonOlay = 'NORMAL';
+        }
+        kayitEkle('Web Panel', 'PANIK_AKTIF', komutDurumOzetiAl(komutAdi, durum), 'KOMUT', 'Panik Butonu Aktif Yapıldı');
+        bildirimGoster('Panik butonu tekrar aktif hale getirildi.', 'basari');
+      } else if (komutAdi === 'KONUM_SIFIRLA') {
+        durum.uyduSayisi = 0;
+        konumGuncelleVeOdakla(YEDEK_KONUM_ENLEM, YEDEK_KONUM_BOYLAM, 'TANIMLI_KONUM', false, 'MASTER_TANIMLI_KONUM', true);
+        kayitEkle('Master', 'KONUM_SIFIRLA', masterDurumOzetiOlustur(durum), 'KOMUT', 'Yedek Konuma Dönüldü');
+        bildirimGoster('Konum yedek koordinata sıfırlandı.', 'bilgi');
+      } else if (komutAdi === 'KALIBRASYON_SIFIRLA') {
+        durum.mpuHazir = true;
+        durum.anlikIvmeG = 0.0;
+        durum.depremSeviyesi = 'NORMAL';
+        kayitEkle('Salon', 'KALIBRASYON_SIFIRLA', salonDurumOzetiOlustur(durum), 'KOMUT', 'MPU-6050 Yeniden Kalibre Ediliyor');
+        bildirimGoster('Salon MPU-6050 kalibrasyonu yenilendi.', 'basari');
+      } else if (komutAdi === 'DURUM_SORGULA') {
+        kayitEkle('Mutfak', 'DURUM_SORGULA', mutfakDurumOzetiOlustur(durum), 'KOMUT', 'Anlık Durum ve Telemetri İstendi');
+        bildirimGoster('Mutfak durum sorgusu gönderildi.', 'bilgi');
+      } else if (komutAdi === 'ALARM_SIFIRLA' || komutAdi === 'NORMALE_DON') {
+        durum.birimAlarmlari.master = false;
+        durum.birimAlarmlari.mutfak = false;
+        durum.birimAlarmlari.salon = false;
+        genelAlarmDurumuGuncelle();
+        durum.alevAlgilandi = false;
+        durum.gazAlgilandi = false;
+        durum.sicaklikAlarm = false;
+        durum.sicaklikC = 25.0;
+        durum.suBaskini = false;
+        durum.suSeviyesi = 42;
+        durum.titresimAlgilandi = false;
+        durum.salonLokalUyari = false;
+        durum.anlikIvmeG = 0.0;
+        durum.depremSeviyesi = 'NORMAL';
+        durum.sonDepremRaporMetni = '';
+        durum.vanaKapali = false;
+        durum.panikAktif = true;
+        durum.sonOlay = 'NORMAL';
+        kayitEkle('Web Panel', 'ALARM_SIFIRLA', komutDurumOzetiAl(komutAdi, durum), 'BILGI', 'Sistem Normale Döndü • Gaz Vanası Açıldı (0°)');
+        bildirimGoster('Tüm alarmlar sıfırlandı ve vana açıldı.', 'basari');
+      } else if (komutAdi === 'SISTEM_TESTI') {
+        kayitEkle('Web Panel', 'SISTEM_TESTI', komutDurumOzetiAl(komutAdi, durum), 'KOMUT', 'Doğrulama Testi • ntfy Bildirimi Gönderildi');
+        bildirimGoster('Sistem testi tamamlandı.', 'basari');
+      }
+      arayuzGuncelle();
+    }
+
+    // --- SIMULASYON MODU ---
+    function simulasyonBaslat() {
+      durum.canliModMu = false;
+      if (durum.mqttIstemci) {
+        try { durum.mqttIstemci.end(true); } catch (e) {}
+        durum.mqttIstemci = null;
+      }
+      clearInterval(durum.simulasyonZamanlayici);
+
+      document.getElementById('baglantiMetni').textContent = 'Simülasyon Modu';
+      document.getElementById('baglantiRozeti').className = 'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30';
+      document.getElementById('baglantiNokta').className = 'w-2 h-2 rounded-full bg-amber-400';
+
+      durum.simulasyonZamanlayici = setInterval(() => {
+        if (!durum.alarmAktif) {
+          const yeniSicaklik = durum.sicaklikC + (Math.random() - 0.5) * 0.6;
+          durum.sicaklikC = Number(Math.max(22.0, Math.min(28.0, yeniSicaklik)).toFixed(1));
+          durum.suSeviyesi = Math.max(20, Math.min(90, durum.suSeviyesi + Math.floor((Math.random() - 0.5) * 10)));
+          durum.anlikIvmeG = Number((Math.random() * 0.015).toFixed(3));
+        }
+        grafigeVeriEkle(durum.sicaklikC, durum.suSeviyesi);
+        arayuzGuncelle();
+      }, 3000);
+    }
+
+    function simulasyonAlarmTetikle(tip) {
+      durum.alarmSusturuldu = false;
+
+      if (tip === 'GAZ') {
+        if (durum.canliModMu && durum.mqttIstemci && durum.mqttIstemci.connected) {
+          durum.mqttIstemci.publish('acildurum/komut', JSON.stringify({ komut: 'GAZ_TESTI' }), { qos: 1 });
+        }
+        durum.birimAlarmlari.mutfak = true;
+        durum.gazAlgilandi = true;
+        durum.vanaKapali = true;
+        durum.sonOlay = 'Mutfak — Gaz Kaçağı Testi (Vana Kapatıldı)';
+        kayitEkle('Mutfak', 'GAZ_TESTI', mutfakDurumOzetiOlustur(durum), 'KRITIK', 'Gaz Vanası Kapatıldı (90°) • ntfy Bildirimi Gönderildi');
+      } else if (tip === 'YANGIN') {
+        if (durum.canliModMu && durum.mqttIstemci && durum.mqttIstemci.connected) {
+          durum.mqttIstemci.publish('acildurum/komut', JSON.stringify({ komut: 'YANGIN_TESTI' }), { qos: 1 });
+        }
+        durum.birimAlarmlari.mutfak = true;
+        durum.alevAlgilandi = true;
+        durum.vanaKapali = true;
+        durum.sonOlay = 'Mutfak — Yangın Testi (Vana Kapatıldı)';
+        kayitEkle('Mutfak', 'YANGIN_TESTI', mutfakDurumOzetiOlustur(durum), 'KRITIK', 'Gaz Vanası Kapatıldı (90°) • ntfy Bildirimi Gönderildi');
+      } else if (tip === 'DEPREM') {
+        const canliDepremTesti = Boolean(durum.canliModMu && durum.mqttIstemci && durum.mqttIstemci.connected);
+        if (canliDepremTesti) {
+          durum.mqttIstemci.publish('acildurum/komut', JSON.stringify({ komut: 'DEPREM_TESTI' }), { qos: 1 });
+        }
+        durum.birimAlarmlari.salon = true;
+        durum.titresimAlgilandi = true;
+        durum.salonLokalUyari = true;
+        durum.anlikIvmeG = 0.220;
+        durum.depremSeviyesi = 'ORTA_KRITIK';
+        durum.vanaKapali = true;
+        durum.sonOlay = canliDepremTesti
+          ? 'Salon — Deprem Testi (Vana Kapatıldı)'
+          : 'Salon — Deprem (Kritik, Otonom Vana Kapatıldı)';
+        if (!canliDepremTesti) {
+          durum.sonDepremRaporMetni = 'Son Rapor (Sim): 0.220 g • 1.8 sn • Vana Kapalı';
+        }
+        const sebepKod = canliDepremTesti ? 'DEPREM_KRITIK_TEST' : 'DEPREM_KRITIK';
+        kayitEkle('Salon', sebepKod, salonDurumOzetiOlustur(durum), 'KRITIK', alarmAksiyonuAl(sebepKod, 'Salon', durum.vanaKapali));
+      } else if (tip === 'SU') {
+        const canliSuTesti = Boolean(durum.canliModMu && durum.mqttIstemci && durum.mqttIstemci.connected);
+        if (canliSuTesti) {
+          durum.mqttIstemci.publish('acildurum/komut', JSON.stringify({ komut: 'SU_TESTI' }), { qos: 1 });
+        }
+        durum.birimAlarmlari.salon = true;
+        durum.suSeviyesi = 290;
+        durum.suBaskini = true;
+        durum.salonLokalUyari = true;
+        durum.sonOlay = canliSuTesti ? 'Salon — Su Baskını Testi' : 'Salon — Su Baskını Algılandı';
+        kayitEkle(
+          'Salon',
+          canliSuTesti ? 'SU_BASKINI_TEST' : 'SU_BASKINI',
+          salonDurumOzetiOlustur(durum),
+          'KRITIK',
+          alarmAksiyonuAl('SU_BASKINI', 'Salon', durum.vanaKapali)
+        );
+      }
+
+      genelAlarmDurumuGuncelle();
+      grafigeVeriEkle(durum.sicaklikC, durum.suSeviyesi);
+      arayuzGuncelle();
+      bildirimGoster('Acil durum tetiklendi: ' + durum.sonOlay, 'hata');
+    }
+
+    // --- CANLI MQTT MESAJ ISLEYICI (TEST EDİLEBİLİR SAF YAPI) ---
+    function canliMqttMesajiIsle(konu, metin) {
+      if (konu.startsWith('acildurum/durum/')) {
+        const cihaz = konu.split('/').pop();
+        if (cihaz in durum.cihazlar) {
+          const cevrimiciMi = (metin === 'CEVRIMICI');
+          const degistiMi = (durum.cihazlar[cihaz] !== cevrimiciMi);
+          durum.cihazlar[cihaz] = cevrimiciMi;
+          if (degistiMi) {
+            kayitEkle(
+              cihaz,
+              'Bağlantı Durumu',
+              cevrimiciMi ? 'Çevrimiçi' : 'Çevrimdışı',
+              'BILGI',
+              cevrimiciMi ? 'MQTT Bağlantısı Aktif' : 'Cihaz Bağlantısı Kesildi'
+            );
+          }
+          arayuzGuncelle();
+        }
+        return;
+      }
+
+      try {
+        const veri = JSON.parse(metin);
+        if (konu === 'acildurum/telemetri/master') {
+          konumGuncelleVeOdakla(veri.enlem, veri.boylam, veri.konumKaynak, veri.gpsGecerli, veri.konumDetay, false);
+          if (typeof veri.uyduSayisi === 'number' && Number.isFinite(veri.uyduSayisi)) {
+            durum.uyduSayisi = veri.uyduSayisi;
+          }
+          durum.birimAlarmlari.master = Boolean(veri.alarmAktif);
+          if (typeof veri.alarmSusturuldu === 'boolean') {
+            durum.alarmSusturuldu = veri.alarmSusturuldu;
+          }
+          if (typeof veri.panikAktif === 'boolean') {
+            durum.panikAktif = veri.panikAktif;
+          }
+          if (veri.sonOlay && durum.birimAlarmlari.master) {
+            durum.sonOlay = 'Master — ' + olayEtiketiAl(veri.sonOlay);
+          }
+          genelAlarmDurumuGuncelle();
+        } else if (konu === 'acildurum/telemetri/mutfak') {
+          if (typeof veri.sicaklikC === 'number' && Number.isFinite(veri.sicaklikC)) {
+            durum.sicaklikC = veri.sicaklikC;
+          }
+          if (typeof veri.sicaklikAlarm === 'boolean') {
+            durum.sicaklikAlarm = veri.sicaklikAlarm;
+          } else {
+            durum.sicaklikAlarm = (durum.sicaklikC >= SICAKLIK_ESIK_C);
+          }
+          if (typeof veri.gazAlgilandi === 'boolean') {
+            durum.gazAlgilandi = veri.gazAlgilandi;
+          }
+          durum.alevAlgilandi = Boolean(veri.alevAlgilandi);
+          durum.vanaKapali = Boolean(veri.vanaKapali);
+          if (typeof veri.alarmAktif === 'boolean') {
+            durum.birimAlarmlari.mutfak = veri.alarmAktif;
+          }
+          if (typeof veri.alarmSusturuldu === 'boolean' && durum.birimAlarmlari.mutfak) {
+            durum.alarmSusturuldu = veri.alarmSusturuldu;
+          }
+          if (typeof veri.panikAktif === 'boolean') {
+            durum.panikAktif = veri.panikAktif;
+          }
+          genelAlarmDurumuGuncelle();
+          grafigeVeriEkle(durum.sicaklikC, durum.suSeviyesi);
+
+          const yeniMutfakImza = [
+            durum.vanaKapali ? 'K' : 'A',
+            durum.birimAlarmlari.mutfak ? (durum.alarmSusturuldu ? 'S' : '1') : '0',
+            durum.panikAktif ? '1' : '0',
+            durum.gazAlgilandi ? '1' : '0',
+            durum.alevAlgilandi ? '1' : '0',
+            durum.sicaklikAlarm ? '1' : '0',
+            String(veri.sonKomut || '')
+          ].join('|');
+          if (yeniMutfakImza !== durum.mutfakSonTelemetriImza) {
+            durum.mutfakSonTelemetriImza = yeniMutfakImza;
+            let durumAksiyon = durum.vanaKapali ? 'Gaz Vanası Kapalı (90°)' : 'Gaz Vanası Açık (0°)';
+            if (durum.birimAlarmlari.mutfak && durum.alarmSusturuldu) {
+              durumAksiyon = 'Alarm Susturuldu • ' + durumAksiyon;
+            } else if (!durum.birimAlarmlari.mutfak && !durum.vanaKapali) {
+              durumAksiyon = 'Sistem Normal • ' + durumAksiyon;
+            }
+            kayitEkle(
+              'Mutfak',
+              'Durum Güncellemesi',
+              mutfakDurumOzetiOlustur(durum),
+              durum.birimAlarmlari.mutfak ? 'KRITIK' : 'BILGI',
+              durumAksiyon
+            );
+          }
+        } else if (konu === 'acildurum/telemetri/salon') {
+          if (typeof veri.suSeviyesi === 'number' && Number.isFinite(veri.suSeviyesi)) {
+            durum.suSeviyesi = Math.max(0, Math.min(1023, Math.round(veri.suSeviyesi)));
+          }
+          if (typeof veri.suBaskini === 'boolean') {
+            durum.suBaskini = veri.suBaskini;
+          } else {
+            durum.suBaskini = (durum.suSeviyesi >= SU_ESIK_DEGERI);
+          }
+          if (typeof veri.mpuHazir === 'boolean') {
+            durum.mpuHazir = veri.mpuHazir;
+          }
+          if (typeof veri.kalibre === 'boolean') {
+            durum.salonKalibre = veri.kalibre;
+          }
+          if (typeof veri.anlikIvmeG === 'number' && Number.isFinite(veri.anlikIvmeG)) {
+            durum.anlikIvmeG = veri.anlikIvmeG;
+          }
+          if (typeof veri.depremSeviyesi === 'string' && veri.depremSeviyesi.length > 0) {
+            durum.depremSeviyesi = veri.depremSeviyesi;
+          }
+          durum.titresimAlgilandi = Boolean(veri.titresimAlgilandi);
+          durum.salonLokalUyari = Boolean(veri.lokalUyari);
+          if (typeof veri.panikAktif === 'boolean') {
+            durum.panikAktif = veri.panikAktif;
+          }
+          durum.birimAlarmlari.salon = Boolean(durum.salonLokalUyari || durum.suBaskini || durum.titresimAlgilandi);
+          genelAlarmDurumuGuncelle();
+          grafigeVeriEkle(durum.sicaklikC, durum.suSeviyesi);
+
+          const yeniSalonImza = [
+            durum.mpuHazir ? '1' : '0',
+            durum.salonKalibre ? '1' : '0',
+            durum.suBaskini ? '1' : '0',
+            durum.titresimAlgilandi ? '1' : '0',
+            durum.salonLokalUyari ? '1' : '0',
+            durum.depremSeviyesi,
+            durum.panikAktif ? '1' : '0'
+          ].join('|');
+          if (yeniSalonImza !== durum.salonSonTelemetriImza) {
+            durum.salonSonTelemetriImza = yeniSalonImza;
+            let salonAksiyon = durum.birimAlarmlari.salon
+              ? 'Salon Uyarısı Aktif'
+              : (!durum.mpuHazir
+                ? 'MPU-6050 Bağlantısı Kontrol Edilmeli'
+                : (durum.salonKalibre ? 'Sistem Normal' : 'MPU-6050 Kalibre Ediliyor'));
+            kayitEkle(
+              'Salon',
+              'Durum Güncellemesi',
+              salonDurumOzetiOlustur(durum),
+              durum.birimAlarmlari.salon ? 'KRITIK' : 'BILGI',
+              salonAksiyon
+            );
+          }
+        } else if (konu === 'acildurum/rapor/deprem') {
+          const olayId = Number.isInteger(veri.olayId) && veri.olayId > 0 ? veri.olayId : 0;
+          const pgaG = guvenliSayiAl(veri.pgaG, -1);
+          const sureSn = guvenliSayiAl(veri.sureSn, -1);
+          if (pgaG < DEPREM_HAFIF_ESIK_G || sureSn <= 0) {
+            return;
+          }
+          if (olayId > 0 && olayId === durum.sonDepremRaporId) {
+            return;
+          }
+          if (olayId > 0) {
+            durum.sonDepremRaporId = olayId;
+          }
+          if (gecerliKoordinatMi(veri.enlem, veri.boylam) || (typeof veri.konumKaynak === 'string' && veri.konumKaynak.length > 0)) {
+            konumGuncelleVeOdakla(veri.enlem, veri.boylam, veri.konumKaynak, false, veri.konumDetay, false);
+          }
+          const hamSiddet = String(veri.tahminiSiddet || '').toUpperCase();
+          const siddetEtiket = siddetEtiketiAl(hamSiddet);
+          const vanaKapaliMi = Boolean(
+            veri.vanaKapatildi || String(veri.vanaDurumu || '').toUpperCase() === 'KAPALI'
+          );
+          if (vanaKapaliMi) {
+            durum.vanaKapali = true;
+          }
+          const eksenDetay = (Number.isFinite(veri.zirveDikeyG) && Number.isFinite(veri.zirveYatayG))
+            ? ' (D: ' + veri.zirveDikeyG.toFixed(3) + ' / Y: ' + veri.zirveYatayG.toFixed(3) + ' g)'
+            : '';
+          const raporOzeti = 'PGA: ' + pgaG.toFixed(3) + ' g' + eksenDetay + ' • Süre: ' + sureSn.toFixed(1) + ' sn • Şiddet: ' + siddetEtiket;
+          const raporAksiyon = vanaKapaliMi ? 'Gaz Vanası Kapatıldı (90°)' : 'Gaz Vanası Açık (0°)';
+          const kritikRaporMu = (
+            pgaG >= DEPREM_KRITIK_ESIK_G ||
+            hamSiddet === 'ORTA_KRITIK' ||
+            hamSiddet === 'SIDDETLI'
+          );
+          const olayBaslik = olayId > 0 ? ('Deprem Ön Raporu (#' + olayId + ')') : 'DEPREM_ON_RAPORU';
+          durum.sonDepremRaporMetni = 'Son Rapor' + (olayId > 0 ? ' (#' + olayId + ')' : '') + ': ' + pgaG.toFixed(3) + ' g • ' + sureSn.toFixed(1) + ' sn • Vana ' + (vanaKapaliMi ? 'Kapalı' : 'Açık');
+          kayitEkle(
+            'Salon',
+            olayBaslik,
+            raporOzeti,
+            kritikRaporMu ? 'KRITIK' : 'BILGI',
+            raporAksiyon
+          );
+          bildirimGoster('Salon Deprem Ön Raporu: ' + raporOzeti, kritikRaporMu ? 'hata' : 'bilgi');
+        } else if (konu === 'acildurum/alarm') {
+          if (gecerliKoordinatMi(veri.enlem, veri.boylam) || (typeof veri.konumKaynak === 'string' && veri.konumKaynak.length > 0)) {
+            konumGuncelleVeOdakla(veri.enlem, veri.boylam, veri.konumKaynak, false, veri.konumDetay, false);
+          }
+          const birimAd = birimEtiketiAl(veri.cihaz || 'Cihaz');
+          const hamSebep = String(veri.sebep || 'ALARM').toUpperCase();
+          const olayAd = olayEtiketiAl(hamSebep);
+
+          if (birimAd === 'Mutfak') {
+            durum.birimAlarmlari.mutfak = true;
+            durum.vanaKapali = true;
+          } else if (birimAd === 'Salon') {
+            durum.birimAlarmlari.salon = true;
+            durum.salonLokalUyari = true;
+            if (hamSebep === 'DEPREM_KRITIK' || hamSebep === 'DEPREM_KRITIK_TEST') {
+              durum.vanaKapali = true;
+              durum.titresimAlgilandi = true;
+              if (typeof veri.deger === 'number' && Number.isFinite(veri.deger)) {
+                durum.anlikIvmeG = veri.deger;
+                durum.depremSeviyesi = veri.deger >= 0.35 ? 'SIDDETLI' : 'ORTA_KRITIK';
+              }
+            } else if (hamSebep === 'DEPREM_P_DALGASI') {
+              durum.titresimAlgilandi = true;
+              if (typeof veri.deger === 'number' && Number.isFinite(veri.deger)) {
+                durum.anlikIvmeG = veri.deger;
+              }
+              durum.depremSeviyesi = 'HAFIF_P_DALGASI';
+            }
+            if (hamSebep === 'SU_BASKINI' || hamSebep === 'SU_BASKINI_TEST') {
+              durum.suBaskini = true;
+              if (typeof veri.deger === 'number' && Number.isFinite(veri.deger)) {
+                durum.suSeviyesi = Math.max(0, Math.min(1023, Math.round(veri.deger)));
+              }
+            }
+          } else {
+            durum.birimAlarmlari.master = true;
+          }
+
+          durum.alarmSusturuldu = false;
+          genelAlarmDurumuGuncelle();
+          durum.sonOlay = birimAd + ' — ' + olayAd;
+
+          let alarmDegerOzeti = 'Tetiklendi';
+          if (birimAd === 'Mutfak') {
+            alarmDegerOzeti = mutfakDurumOzetiOlustur(durum);
+          } else if (birimAd === 'Salon') {
+            alarmDegerOzeti = (veri.deger !== undefined && veri.deger !== null)
+              ? ('Ölçüm: ' + veri.deger + ' • ' + salonDurumOzetiOlustur(durum))
+              : salonDurumOzetiOlustur(durum);
+          } else if (birimAd === 'Master') {
+            alarmDegerOzeti = masterDurumOzetiOlustur(durum);
+          } else if (veri.deger !== undefined && veri.deger !== null) {
+            alarmDegerOzeti = 'Ölçüm: ' + veri.deger;
+          }
+
+          kayitEkle(
+            birimAd,
+            hamSebep,
+            alarmDegerOzeti,
+            'KRITIK',
+            alarmAksiyonuAl(hamSebep, birimAd, durum.vanaKapali)
+          );
+          bildirimGoster('ACİL DURUM: ' + durum.sonOlay, 'hata');
+        }
+        arayuzGuncelle();
+      } catch (e) {}
+    }
+
+    // --- CANLI EMQX CLOUD BAGLANTISI (WSS) ---
+    function canliMqttBaglan(host, portStr, kullanici, sifre) {
+      const temizHost = host.trim().replace(/^wss?:\/\//i, '').replace(/\/.*$/, '').replace(/:.*$/, '');
+      const portMetin = String(portStr || '8084').trim();
+      const portNum = Number.parseInt(portMetin, 10);
+      if (!temizHost || !kullanici.trim() || !sifre.trim()) {
+        bildirimGoster('Lütfen EMQX adres, port, kullanıcı adı ve şifre alanlarını doldurun.', 'hata');
+        return;
+      }
+      if (!/^\d+$/.test(portMetin) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        bildirimGoster('Lütfen 1 ile 65535 arasında geçerli bir port numarası girin (EMQX için 8084).', 'hata');
+        return;
+      }
+
+      if (typeof mqtt === 'undefined') {
+        bildirimGoster('MQTT istemci kütüphanesi yüklenemedi; simülasyon modunda devam ediliyor.', 'hata');
+        return;
+      }
+
+      try {
+        clearInterval(durum.simulasyonZamanlayici);
+        if (durum.mqttIstemci) {
+          durum.mqttIstemci.end(true);
+        }
+
+        const url = 'wss://' + temizHost + ':' + portNum + '/mqtt';
+        const istemci = mqtt.connect(url, {
+          username: kullanici.trim(),
+          password: sifre.trim(),
+          clientId: 'web_panel_' + Math.random().toString(16).slice(2, 8),
+          reconnectPeriod: 5000
+        });
+
+        durum.mqttIstemci = istemci;
+        durum.canliModMu = true;
+
+        istemci.on('connect', () => {
+          durum.konumKilitlendiMi = false;
+          durum.sonOdakKaynak = '';
+          document.getElementById('baglantiMetni').textContent = 'EMQX Canlı';
+          document.getElementById('baglantiRozeti').className = 'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+          document.getElementById('baglantiNokta').className = 'w-2 h-2 rounded-full bg-emerald-400';
+
+          istemci.subscribe(
+            ['acildurum/durum/#', 'acildurum/telemetri/#', 'acildurum/alarm', 'acildurum/rapor/deprem'],
+            { qos: 1 }
+          );
+          kayitEkle('Sistem', 'EMQX Bağlantısı Kuruldu', 'Canlı MQTT (WSS ' + portNum + ')', 'BILGI', 'Cihazlar İzleniyor');
+          bildirimGoster('EMQX Cloud Serverless canlı bağlantısı kuruldu!', 'basari');
+        });
+
+        istemci.on('message', (konu, mesajBuffer) => {
+          canliMqttMesajiIsle(konu, mesajBuffer.toString());
+        });
+
+        istemci.on('error', () => {
+          bildirimGoster('EMQX bağlantısı kurulamadı. Port (8084), kullanıcı adı/şifre bilgilerini kontrol edin veya dosyayı indirip tarayıcıda açın.', 'hata');
+          simulasyonBaslat();
+        });
+
+        try {
+          localStorage.setItem('iot_mqtt_host', temizHost);
+          localStorage.setItem('iot_mqtt_port', String(portNum));
+          localStorage.setItem('iot_mqtt_user', kullanici.trim());
+        } catch (e) {}
+
+        modalKapat(document.getElementById('ayarModali'));
+      } catch (err) {
+        bildirimGoster('Bağlantı başlatılamadı; simülasyon modu aktif.', 'hata');
+        simulasyonBaslat();
+      }
+    }
+
+    // --- CSV DISA AKTARIM ---
+    function csvIndir() {
+      if (durum.kayitlar.length === 0) {
+        bildirimGoster('İndirilecek kayıt bulunmuyor.', 'bilgi');
+        return;
+      }
+      const satirlar = ['Saat,Birim,Olay,DurumDeger,Aksiyon,Seviye'];
+      const csvHucre = (m) => '"' + String(m ?? '').replace(/"/g, '""') + '"';
+      durum.kayitlar.forEach((k) => {
+        satirlar.push([
+          csvHucre(k.saat),
+          csvHucre(k.birim),
+          csvHucre(k.olay),
+          csvHucre(k.deger),
+          csvHucre(k.aksiyon),
+          csvHucre(oncelikEtiketiAl(k.oncelik))
+        ].join(','));
+      });
+      const blob = new Blob([satirlar.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'acil_durum_kayitlari.csv';
+      link.click();
+      URL.revokeObjectURL(link.href);
+    }
+
+    // --- OLAY DINLEYICILERI ---
+    window.addEventListener('DOMContentLoaded', () => {
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+      haritaBaslat();
+      grafikBaslat();
+
+      try {
+        const kayitliHost = localStorage.getItem('iot_mqtt_host') || '';
+        const kayitliPort = localStorage.getItem('iot_mqtt_port') || '8084';
+        const kayitliUser = localStorage.getItem('iot_mqtt_user') || '';
+        document.getElementById('brokerAdresGiris').value = kayitliHost;
+        document.getElementById('brokerPortGiris').value = kayitliPort;
+        document.getElementById('brokerKullaniciGiris').value = kayitliUser;
+      } catch (e) {}
+
+      document.getElementById('vanaKapatBtn').addEventListener('click', () => komutGonder('VANA_KAPAT'));
+      document.getElementById('vanaAcBtn').addEventListener('click', () => komutGonder('VANA_AC'));
+      document.getElementById('alarmSusturBtn').addEventListener('click', () => komutGonder('ALARM_SUSTUR'));
+      document.getElementById('panikDurumBtn').addEventListener('click', () => komutGonder(durum.panikAktif ? 'PANIK_PASIF' : 'PANIK_AKTIF'));
+      document.getElementById('alarmSifirlaBtn').addEventListener('click', () => komutGonder('ALARM_SIFIRLA'));
+      document.getElementById('hizliSusturBtn').addEventListener('click', () => komutGonder('ALARM_SUSTUR'));
+      document.getElementById('hizliSifirlaBtn').addEventListener('click', () => komutGonder('ALARM_SIFIRLA'));
+      document.getElementById('sistemTestiBtn').addEventListener('click', () => komutGonder('SISTEM_TESTI'));
+      document.getElementById('kalibrasyonSifirlaBtn').addEventListener('click', () => komutGonder('KALIBRASYON_SIFIRLA'));
+      document.getElementById('durumSorgulaBtn').addEventListener('click', () => komutGonder('DURUM_SORGULA'));
+      document.getElementById('konumSifirlaBtn').addEventListener('click', () => komutGonder('KONUM_SIFIRLA'));
+
+      document.getElementById('simGazBtn').addEventListener('click', () => simulasyonAlarmTetikle('GAZ'));
+      document.getElementById('simYanginBtn').addEventListener('click', () => simulasyonAlarmTetikle('YANGIN'));
+      document.getElementById('simDepremBtn').addEventListener('click', () => simulasyonAlarmTetikle('DEPREM'));
+      document.getElementById('simSuBtn').addEventListener('click', () => simulasyonAlarmTetikle('SU'));
+      document.getElementById('simNormalBtn').addEventListener('click', () => komutGonder('ALARM_SIFIRLA'));
+
+      const ayarModali = document.getElementById('ayarModali');
+      document.getElementById('ayarAcBtn').addEventListener('click', () => modalAc(ayarModali));
+      document.getElementById('ayarKapatBtn').addEventListener('click', () => modalKapat(ayarModali));
+      if (ayarModali) {
+        ayarModali.addEventListener('click', (olay) => {
+          if (olay.target === ayarModali) modalKapat(ayarModali);
+        });
+      }
+      document.getElementById('simulasyonaDonBtn').addEventListener('click', () => {
+        modalKapat(ayarModali);
+        simulasyonBaslat();
+        bildirimGoster('Simülasyon moduna geçildi.', 'bilgi');
+      });
+      document.getElementById('mqttBaglanBtn').addEventListener('click', () => {
+        canliMqttBaglan(
+          document.getElementById('brokerAdresGiris').value,
+          document.getElementById('brokerPortGiris').value,
+          document.getElementById('brokerKullaniciGiris').value,
+          document.getElementById('brokerSifreGiris').value
+        );
+      });
+
+      document.getElementById('csvIndirBtn').addEventListener('click', csvIndir);
+      document.getElementById('kayitTemizleBtn').addEventListener('click', () => {
+        durum.kayitlar = [];
+        tabloGuncelle();
+      });
+
+      kayitEkle('Sistem', 'Kontrol Paneli Başlatıldı', mutfakDurumOzetiOlustur(durum), 'BILGI', 'Simülasyon Modu Hazır');
+      arayuzGuncelle();
+      simulasyonBaslat();
+    });
+  </script>
+</body>
+</html>
