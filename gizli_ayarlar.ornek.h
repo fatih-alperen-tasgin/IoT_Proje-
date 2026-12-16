@@ -6,8 +6,7 @@
  * 1) Bu dosyayi ayni klasorde "gizli_ayarlar.h" adiyla kopyalayin.
  * 2) Asagidaki yer tutucu degerleri kendi gercek ag, EMQX ve ntfy bilgilerinizle doldurun.
  * 3) NTFY_KANAL_ADI alanina yalnizca kanal adini yazin ("https://ntfy.sh/" on ekini eklemeyin).
- * 4) Gercek "gizli_ayarlar.h" dosyasi .gitignore ile korunur; kesinlikle Git'e eklemeyin.
- * 5) Yedek konum koordinatlarini degistirmek isterseniz konum_yedek.h dosyasini guncelleyin.
+ * 4) Yedek konum koordinatlarini degistirmek isterseniz konum_yedek.h dosyasini guncelleyin.
  */
 
 #ifndef GIZLI_AYARLAR_H
