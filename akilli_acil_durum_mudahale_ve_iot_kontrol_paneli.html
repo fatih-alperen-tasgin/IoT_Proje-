@@ -715,6 +715,64 @@
   </dialog>
 
   <script>
+    // --- APPS SCRIPT IFRAME GUVENLI DEPO YARDIMCISI (localStorage -> sessionStorage -> Bellek) ---
+    const bellekDepo = Object.create(null);
+
+    function guvenliDepoOku(anahtar, varsayilanDeger) {
+      if (!anahtar) return varsayilanDeger;
+      try {
+        if (window.localStorage) {
+          const deger = window.localStorage.getItem(anahtar);
+          if (deger !== null) return deger;
+        }
+      } catch (e) {}
+
+      try {
+        if (window.sessionStorage) {
+          const deger = window.sessionStorage.getItem(anahtar);
+          if (deger !== null) return deger;
+        }
+      } catch (e) {}
+
+      return Object.prototype.hasOwnProperty.call(bellekDepo, anahtar)
+        ? bellekDepo[anahtar]
+        : varsayilanDeger;
+    }
+
+    function guvenliDepoYaz(anahtar, deger) {
+      if (!anahtar) return;
+      const metinDeger = String(deger);
+      bellekDepo[anahtar] = metinDeger;
+
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(anahtar, metinDeger);
+          return;
+        }
+      } catch (e) {}
+
+      try {
+        if (window.sessionStorage) {
+          window.sessionStorage.setItem(anahtar, metinDeger);
+        }
+      } catch (e) {}
+    }
+
+    function guvenliDepoSil(anahtar) {
+      if (!anahtar) return;
+      delete bellekDepo[anahtar];
+      try {
+        if (window.localStorage) {
+          window.localStorage.removeItem(anahtar);
+        }
+      } catch (e) {}
+      try {
+        if (window.sessionStorage) {
+          window.sessionStorage.removeItem(anahtar);
+        }
+      } catch (e) {}
+    }
+
     // --- KONUM VE ESIK SABITLERI (CIHAZ YAZILIMLARI ILE BIREBIR UYUMLU) ---
     const YEDEK_KONUM_ENLEM = 40.74224774342719;
     const YEDEK_KONUM_BOYLAM = 30.32573381041425;
@@ -1018,11 +1076,7 @@
       const girisEl = document.getElementById('ntfyKanalGiris');
       if (!hamMetin) {
         durum.ntfyKanal = '';
-        try {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.removeItem('iot_ntfy_kanal');
-          }
-        } catch (e) {}
+        guvenliDepoSil('iot_ntfy_kanal');
         if (girisEl) girisEl.value = '';
         return true;
       }
@@ -1031,11 +1085,7 @@
         return false;
       }
       durum.ntfyKanal = temiz;
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem('iot_ntfy_kanal', temiz);
-        }
-      } catch (e) {}
+      guvenliDepoYaz('iot_ntfy_kanal', temiz);
       if (girisEl) girisEl.value = temiz;
       return true;
     }
@@ -2841,11 +2891,9 @@
           simulasyonBaslat();
         });
 
-        try {
-          localStorage.setItem('iot_mqtt_host', temizHost);
-          localStorage.setItem('iot_mqtt_port', String(portNum));
-          localStorage.setItem('iot_mqtt_user', kullanici.trim());
-        } catch (e) {}
+        guvenliDepoYaz('iot_mqtt_host', temizHost);
+        guvenliDepoYaz('iot_mqtt_port', String(portNum));
+        guvenliDepoYaz('iot_mqtt_user', kullanici.trim());
 
         modalKapat(document.getElementById('ayarModali'));
       } catch (err) {
@@ -2872,12 +2920,16 @@
           csvHucre(oncelikEtiketiAl(k.oncelik))
         ].join(','));
       });
-      const blob = new Blob([satirlar.join('\n')], { type: 'text/csv;charset=utf-8;' });
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = 'acil_durum_kayitlari.csv';
-      link.click();
-      URL.revokeObjectURL(link.href);
+      try {
+        const blob = new Blob([satirlar.join('\n')], { type: 'text/csv;charset=utf-8;' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'acil_durum_kayitlari.csv';
+        link.click();
+        URL.revokeObjectURL(link.href);
+      } catch (e) {
+        bildirimGoster('CSV indirme bu tarayıcı kısıtlamasında engellendi.', 'hata');
+      }
     }
 
     // --- OLAY DINLEYICILERI ---
@@ -2930,18 +2982,16 @@
         if (durum.sesAcik) buzzerBipCal(1800, 90);
       });
 
-      try {
-        const kayitliHost = localStorage.getItem('iot_mqtt_host') || '';
-        const kayitliPort = localStorage.getItem('iot_mqtt_port') || '8084';
-        const kayitliUser = localStorage.getItem('iot_mqtt_user') || '';
-        const kayitliNtfyKanal = ntfyKanalTemizle(localStorage.getItem('iot_ntfy_kanal') || '');
-        document.getElementById('brokerAdresGiris').value = kayitliHost;
-        document.getElementById('brokerPortGiris').value = kayitliPort;
-        document.getElementById('brokerKullaniciGiris').value = kayitliUser;
-        durum.ntfyKanal = kayitliNtfyKanal;
-        const ntfyGirisEl = document.getElementById('ntfyKanalGiris');
-        if (ntfyGirisEl) ntfyGirisEl.value = kayitliNtfyKanal;
-      } catch (e) {}
+      const kayitliHost = guvenliDepoOku('iot_mqtt_host', '');
+      const kayitliPort = guvenliDepoOku('iot_mqtt_port', '8084');
+      const kayitliUser = guvenliDepoOku('iot_mqtt_user', '');
+      const kayitliNtfyKanal = ntfyKanalTemizle(guvenliDepoOku('iot_ntfy_kanal', ''));
+      document.getElementById('brokerAdresGiris').value = kayitliHost;
+      document.getElementById('brokerPortGiris').value = kayitliPort;
+      document.getElementById('brokerKullaniciGiris').value = kayitliUser;
+      durum.ntfyKanal = kayitliNtfyKanal;
+      const ntfyGirisEl = document.getElementById('ntfyKanalGiris');
+      if (ntfyGirisEl) ntfyGirisEl.value = kayitliNtfyKanal;
 
       // Uzaktan MQTT komutlari
       document.getElementById('vanaKapatBtn').addEventListener('click', () => komutGonder('VANA_KAPAT'));
@@ -3074,7 +3124,6 @@
           if (olay.target === ayarModali) modalKapat(ayarModali);
         });
       }
-      const ntfyGirisEl = document.getElementById('ntfyKanalGiris');
       if (ntfyGirisEl) {
         ntfyGirisEl.addEventListener('change', () => {
           if (!ntfyKanalKaydet(ntfyGirisEl.value)) {

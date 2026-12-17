@@ -7,5 +7,5 @@
 - `rol_salon.h`: Salon birimi; bloklamayan `millis()` MPU-6050 kalibrasyon/deprem algilama, su seviye, panik butonu, otonom `VANA_KAPAT` ve `KALIBRASYON_SIFIRLA`.
 - `gizli_ayarlar.h`: Ortak Wi-Fi, EMQX ve `ntfy` kanal sabitleri (paylasim disi tutulmalidir).
 - `akilli_acil_durum_mudahale_ve_iot_kontrol_paneli.html`: Canli/simulasyon EMQX WSS (`8084`) yerel kontrol paneli; `GAZ_TESTI`/`YANGIN_TESTI` canli komutlari ve 6 sutunlu okunabilir Turkce kayit tablosu + CSV disari aktarimi.
-- `apps_script_panel/` (`Kod.gs`, `Panel.html`, `appsscript.json`): Google Apps Script Web Uygulamasi paketi (henuz onceki konum/tablo duzenindedir).
+- `apps_script_panel/` (`Kod.gs`, `Panel.html`, `appsscript.json`): Google Apps Script Web Uygulamasi paketi (yerel web kontrol paneliyle birebir esitlenmis, iframe guvenli depo yedekli surum).
 - **Temel MQTT Konulari:** `acildurum/durum/{master|mutfak|salon}` (LWT), `acildurum/telemetri/{master|mutfak|salon}` (`enlem`, `boylam`, `konumKaynak`, `sicaklikC`, `sicaklikHamAdc`, `gazAlgilandi`, `vanaKapali`, `alarmAktif`, `alarmSusturuldu`, `panikAktif`, `sonKomut`), `acildurum/alarm`, `acildurum/komut`, `acildurum/komut/mutfak`, `acildurum/rapor/deprem`.
